@@ -1,44 +1,114 @@
+
 const crypto = require("crypto");
+
 /**
- * if http is sending things like this {a:2,b:4} and {b:4,a:2} both are different
- * so we normalize those  to get {single or same sorted output of each key(a,b)}
+ * Normalize request data so object key order
+ * does not affect the request hash.
  */
 function normalize(value) {
+
+  if (value === null) {
+    return null;
+  }
+
+  // Dates must have a consistent representation.
+  if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) {
+      throw new TypeError("Invalid Date");
+    }
+
+    return value.toISOString();
+  }
+
+  // MongoDB ObjectId -> consistent string.
+  if (
+    value._bsontype === "ObjectId" &&
+    typeof value.toHexString === "function"
+  ) {
+    return value.toHexString();
+  }
+
+  // Preserve array order.
   if (Array.isArray(value)) {
     return value.map(normalize);
   }
 
+  // Sort object keys recursively.
+  if (typeof value === "object") {
+
+    const prototype = Object.getPrototypeOf(value);
+
+    if (
+      prototype !== Object.prototype &&
+      prototype !== null
+    ) {
+      throw new TypeError("Unsupported request object");
+    }
+
+    return Object.fromEntries(
+      Object.keys(value)
+        .sort()
+        .map(key => [
+          key,
+          normalize(value[key])
+        ])
+    );
+  }
+
+  // Reject values that JSON.stringify handles ambiguously.
   if (
-    value !== null &&
-    typeof value === "object" &&
-    !(value instanceof Date) // excluding date not treating it as a normal object
+    typeof value === "number" &&
+    !Number.isFinite(value)
   ) {
-    return Object.keys(value)
-      .sort()
-      .reduce((result, key) => {
-        result[key] = normalize(value[key]);  
-        return result;
-      }, {});
+    throw new TypeError("Invalid number");
+  }
+
+  if (
+    ["undefined", "function", "symbol", "bigint"]
+      .includes(typeof value)
+  ) {
+    throw new TypeError("Unsupported request value");
   }
 
   return value;
 }
 
-function createRequestHash(req, endPoint) {
+/**
+ * Create SHA-256 request fingerprint.
+ *
+ * Pass validated request data whenever available.
+ */
+function createRequestHash(req, operation, validatedData = {}) {
+
+  const has = key =>
+    Object.prototype.hasOwnProperty.call(validatedData, key);
+
   const payload = {
-    method: req.method,
-    endPoint,
-    params: req.params || {},
-    query: req.query || {},  // create?source=mobile like this it takes 
-    body: req.body || {},
+
+    method: req.method.toUpperCase(),
+
+    operation,
+
+    params: has("params")
+      ? validatedData.params
+      : (req.params ?? {}),
+
+    query: has("query")
+      ? validatedData.query
+      : (req.query ?? {}),
+
+    body: has("body")
+      ? validatedData.body
+      : (req.body === undefined ? {} : req.body),
+
   };
 
   const normalizedPayload = normalize(payload);
 
   return crypto
     .createHash("sha256")
-    .update(JSON.stringify(normalizedPayload))  // is that idempotancy had same body or different body //
-    .digest("hex");                             //         //  we will have different SHA 256                    
+    .update(JSON.stringify(normalizedPayload), "utf8")
+    .digest("hex");
 }
 
 module.exports = {

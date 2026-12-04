@@ -29,7 +29,7 @@ const idempotancySchema = new mongoose.Schema(
 
     status: {
       type: String,
-      enum: ["IN_PROGRESS", "COMPLETED", "FAILED"],
+      enum: ["IN_PROGRESS", "COMPLETED"],
       required: true,
       default: "IN_PROGRESS",
     },
@@ -56,22 +56,8 @@ const idempotancySchema = new mongoose.Schema(
       type: Date,
     },
 
-    failedAt: {
-      type: Date,
-    },
-
-    processingStartedAt: {
-      type: Date,
-      required: true,
-      default: Date.now,
-    },
-
     // Identifies the current execution owner.
-    // Important for stale IN_PROGRESS recovery.
-    executionToken: {
-      type: String,
-      required: true,
-    },
+    // Important for stale IN_PROGRESS recovery.,
   },
   {
     timestamps: true,
@@ -91,6 +77,7 @@ idempotancySchema.index(
   },
   {
     unique: true,
+    name: " unique_idempotancy_request",
   }
 );
 

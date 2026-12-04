@@ -19,7 +19,13 @@ function createEvent(overrides = {}) {
 
         aggregateId: "job-123",
 
-        attempts: 1,
+        attempts: 0,
+
+        dispatchGeneration: 0,
+
+        inboxReceivedAt: null,
+
+        reconciliationExhaustedAt: null,
 
         ...overrides,
     };
@@ -37,7 +43,33 @@ function createOutBoxFake(event) {
         async findOneAndUpdate(...args) {
             calls.findOneAndUpdate.push(args);
 
-            return event;
+            const update = args[1];
+
+            Object.assign(event, update.$set || {});
+
+            for (const [key, amount] of Object.entries(
+                update.$inc || {}
+            )) {
+                event[key] = (event[key] || 0) + amount;
+            }
+
+            return { ...event };
+        },
+
+        find() {
+            return {
+                sort() {
+                    return this;
+                },
+
+                limit() {
+                    return this;
+                },
+
+                async lean() {
+                    return [];
+                },
+            };
         },
 
         async updateOne(...args) {
@@ -119,12 +151,14 @@ test(
                 aggregateType: "Job",
 
                 aggregateId: "job-123",
+
+                dispatchGeneration: 1,
             }
         );
 
         assert.equal(
             queueCall[2].jobId,
-            "outbox-event-123"
+            "outbox-event-123-g1"
         );
 
         assert.equal(
@@ -152,7 +186,7 @@ test(
     "publication failure schedules a retry",
     async () => {
         const event = createEvent({
-            attempts: 1,
+            attempts: 0,
         });
 
         const {
@@ -239,7 +273,7 @@ test(
     "publication failure exhausts the relay retry limit",
     async () => {
         const event = createEvent({
-            attempts: 3,
+            attempts: 2,
         });
 
         const {

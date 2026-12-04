@@ -48,11 +48,11 @@ exports.checkAndCreate = async ({
 
       status: "IN_PROGRESS",
 
-      processingStartedAt: now,
+      // processingStartedAt: now,
 
       expiresAt: buildExpiration(),
 
-      executionToken: buildExecutionToken(),
+      // executionToken: buildExecutionToken(),
     });
 
     return {
@@ -114,12 +114,12 @@ exports.checkAndCreate = async ({
      *
      * Replay the same result.
      */
-    if (existing.status === "FAILED") {
-      return {
-        action: "REPLAY",
-        record: existing,
-      };
-    }
+    // if (existing.status === "FAILED") {
+    //   return {
+    //     action: "REPLAY",
+    //     record: existing,
+    //   };
+    // }
 
     /*
      * IN_PROGRESS

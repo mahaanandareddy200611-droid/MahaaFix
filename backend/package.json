@@ -7,8 +7,13 @@
     "test": "node --test \"test/**/*.test.js\"",
     "redis:check": "node src/scripts/redis-smoke-test.js",
     "queue:worker": "node src/workers/mahaafix-events.worker.js",
-"queue:smoke": "node src/scripts/queue-smoke-test.js"
+    "queue:smoke": "node src/scripts/queue-smoke-test.js"
   },
+  "overrides": {
+  "nodemon": {
+    "minimatch": "^11.0.1"
+  }
+},
   "keywords": [],
   "author": "",
   "license": "ISC",
@@ -28,6 +33,7 @@
     "multer": "^2.3.0",
     "nodemailer": "^10.0.13",
     "openai": "^6.48.0",
+    "pg": "^8.23.1",
     "redis": "^6.3.0"
   },
   "devDependencies": {
