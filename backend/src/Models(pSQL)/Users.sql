@@ -1,4 +1,4 @@
-REATE TABLE users (
+CREATE TABLE users (
 
     -- Identity
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

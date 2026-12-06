@@ -1,4 +1,4 @@
-const User = require("../../models/User")
+const User = require("../../models/user")
 const asyncHandler = require("../../middleware/asyncHandler");
 const authservice = require("../Auth/Auth.Service");
 

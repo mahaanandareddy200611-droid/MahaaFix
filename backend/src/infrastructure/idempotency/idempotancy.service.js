@@ -32,18 +32,20 @@ const buildExecutionToken = () => {
  */
 
 exports.checkAndCreate = async ({
-  idempotancyKey,
+  
   userId,
   endPoint,
+  idempotancyKey,
   requestHash,
 }) => {
   const now = new Date();
 
   try {
     const record = await Idempotancy.create({
-      idempotancyKey,
+      
       userId,
       endPoint,
+      idempotancyKey,
       requestHash,
 
       status: "IN_PROGRESS",
@@ -71,9 +73,10 @@ exports.checkAndCreate = async ({
     }
 
     const existing = await Idempotancy.findOne({
-      idempotancyKey,
+      
       userId,
       endPoint,
+      idempotancyKey,
     });
 
     /*

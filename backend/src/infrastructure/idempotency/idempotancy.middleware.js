@@ -40,13 +40,13 @@ const idempotancyMiddleware = (req, res, next) => {
 
         req.idempotancy = {
 
-            idempotancyKey:
-                validation.value,
-
             userId:
                 req.user.id,
 
             endPoint,
+
+            idempotancyKey:
+                validation.value,
 
             requestHash
         };

@@ -1,4 +1,3 @@
-
 const Idempotancy = require("./idempotancy.model");
 const AppError = require("../../utils/AppError");
 const { withTransaction } = require("../transactions/transaction");
@@ -22,13 +21,13 @@ const buildExpiration = () => {
  * Must match the compound unique index.
  */
 const getIdentity = ({
-  actorId,
-  operation,
-  idempotencyKey,
+  userId,
+  endPoint,
+  idempotancyKey,
 }) => ({
-  actorId,
-  operation,
-  idempotencyKey,
+  userId,
+  endPoint,
+  idempotancyKey,
 });
 
 /*
@@ -106,16 +105,16 @@ const executeIdempotent = async ({
 }) => {
 
   const {
-    actorId,
-    operation: operationName,
-    idempotencyKey,
+    userId,
+    endPoint,
+    idempotancyKey,
     requestHash,
   } = idempotancy;
 
   if (
-    !actorId ||
-    !operationName ||
-    !idempotencyKey ||
+    !userId ||
+    !endPoint ||
+    !idempotancyKey ||
     !requestHash ||
     typeof operation !== "function"
   ) {
@@ -126,9 +125,9 @@ const executeIdempotent = async ({
   }
 
   const identity = getIdentity({
-    actorId,
-    operation: operationName,
-    idempotencyKey,
+    userId,
+    endPoint,
+    idempotancyKey,
   });
 
   /*
@@ -191,9 +190,9 @@ const executeIdempotent = async ({
           (
             !error.keyPattern ||
             (
-              error.keyPattern.actorId === 1 &&
-              error.keyPattern.operation === 1 &&
-              error.keyPattern.idempotencyKey === 1
+              error.keyPattern.userId === 1 &&
+              error.keyPattern.endPoint === 1 &&
+              error.keyPattern.idempotancyKey === 1
             )
           )
         ) {

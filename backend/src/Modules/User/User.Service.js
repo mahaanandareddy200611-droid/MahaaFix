@@ -1,5 +1,5 @@
 const AppError = require("../../utils/AppError");
-const User = require("../../models/User");
+const User = require("../../models/user");
 const {
     WORKER_HEARTBEAT_TTL_MS,
 } = require("../../config/presence");
