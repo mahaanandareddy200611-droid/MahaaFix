@@ -1,7 +1,7 @@
 const workflow = require("../../utils/workflow");
 const asyncHandler = require("../../middleware/asyncHandler")
 const AppError = require("../../utils/AppError")
-const User = require("../../models/User")
+const User = require("../../models/user")
 const Job = require("../../models/job")
 const jobservice = require("./Job.Services")
 const executeIdempotant =  require("../../infrastructure/idempotency/idempotancy.execution.service");
@@ -29,7 +29,7 @@ exports.createJobs = asyncHandler(
                                 session
                             );
 
-                        const body = {
+                        const body = JSON.parse(JSON.stringify({
 
                             success: true,
 
@@ -38,13 +38,15 @@ exports.createJobs = asyncHandler(
 
                             data:
                                 newJob
-                        };
+                        }));
 
                         return {
 
                             statusCode: 201,
 
-                            body
+                            body,
+
+                            resourceId:String(newJob._id)
                         };
 
                     }

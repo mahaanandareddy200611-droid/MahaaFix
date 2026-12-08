@@ -1,5 +1,5 @@
 const AppError = require("../../utils/AppError");
-const User = require("../../models/User");
+const User = require("../../models/user");
 const WorkRecord = require("../../models/WorkRecord");
 const Review = require("../../models/Review");
 const Comment = require("../../models/Comment");

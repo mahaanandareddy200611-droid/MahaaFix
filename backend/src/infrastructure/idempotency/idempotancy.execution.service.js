@@ -232,15 +232,18 @@ const executeIdempotent = async ({
        * STEP 2D: Complete idempotency record.
        * Still inside the SAME transaction.
        */
-
+      const responseBody = JSON.parse(
+        JSON.stringify(result.body)
+      );
       const updateFields = {
+        completedAt:Date.now(),
         status: "COMPLETED",
         responseStatus: result.statusCode,
-        responseBody: result.body,
+        responseBody,
       };
 
       if (result.resourceId !== undefined) {
-        updateFields.resourceId = result.resourceId;
+        updateFields.resourceId = String(result.resourceId);
       }
 
       const completed = await Idempotancy.findOneAndUpdate(
@@ -250,9 +253,11 @@ const executeIdempotent = async ({
         },
         {
           $set: updateFields,
+
         },
         {
           new: true,
+          runValidators:true,
           session,
         }
       );

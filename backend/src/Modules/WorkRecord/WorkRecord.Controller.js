@@ -20,7 +20,7 @@ exports.allWorkRecords= asyncHandler(async (req,res) => {
 // CREATE
 
 exports.createWorkRecord = asyncHandler(async (req, res) => {
-    const result = await executeIdempotent({
+    const result = await executeIdempotant({
         idempotancy: req.idempotancy,
 
         operation: async (session) => {

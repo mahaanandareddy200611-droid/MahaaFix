@@ -1,6 +1,6 @@
 const Job = require("../../models/job");
 const AppError = require("../../utils/AppError");
-const User = require("../../models/User");
+const User = require("../../models/user");
 const workflow = require("../../utils/workflow")
 const {withTransaction }= require("../../infrastructure/transactions/transaction");
 const outboxEvent = require("../../infrastructure/outbox/outbox.service");
@@ -16,11 +16,8 @@ const {
 exports.createJobs=async(data,user,session
 ) => {
 
-    if (!session) {
-        throw new AppError(
-            "Job creation requires an active transaction",
-            500
-        );
+    if (!session || !session.inTransaction()) {
+        throw new Error("Active transaction required");
     }
     
     const {beforeMedia,budget,paymentStatus,...jobData} = data; // we are extracted those from data beforePhotos,, videos budget
