@@ -1,138 +1,200 @@
+// ============================================================================
+// JOB SERVICE
+// ----------------------------------------------------------------------------
+// Responsibilities:
+//   - Create and retrieve Jobs
+//   - Assign and accept Jobs
+//   - Enforce workflow and actor policies
+//   - Perform atomic Job mutations
+//   - Write Outbox events in the same transaction as each mutation
+//
+// Authorization design:
+//   1. Route middleware checks whether the request can access the loaded Job.
+//   2. Service methods enforce the role allowed to perform the operation.
+//   3. Database filters re-check ownership/assignment and expected status at
+//      the exact moment of the write. This protects against stale requests.
+// ============================================================================
+
+const mongoose = require("mongoose");
 const Job = require("../../models/job");
 const AppError = require("../../utils/AppError");
 const User = require("../../models/user");
-const workflow = require("../../utils/workflow")
-const {withTransaction }= require("../../infrastructure/transactions/transaction");
+const workflow = require("../../utils/workflow");
+
+const {
+    withTransaction,
+} = require("../../infrastructure/transactions/transaction");
+
 const outboxEvent = require("../../infrastructure/outbox/outbox.service");
 const Media = require("../../models/Media");
+
 const {
     WORKER_HEARTBEAT_TTL_MS,
 } = require("../../config/presence");
 
-// ========================================================================================================================================
-//                                                 create jobs
-// =====================================================================================================================================
 
-exports.createJobs=async(data,user,session
-) => {
+// ============================================================================
+// FUNCTION: createJobs
+// PURPOSE: Create a Job and its JOB_CREATED Outbox event atomically.
+// NEXT FUNCTION: myJobs
+// ============================================================================
 
+exports.createJobs = async (data, user, session) => {
+
+    // An active transaction is required.
     if (!session || !session.inTransaction()) {
         throw new Error("Active transaction required");
     }
-    
-    const {beforeMedia,budget,paymentStatus,...jobData} = data; // we are extracted those from data beforePhotos,, videos budget
-    
 
-if (user.role !== "customer") {
-    throw new AppError(
-        "Only customers can create jobs",
-        403
-    );
-}
-
-if (!Array.isArray(beforeMedia)) {
-    throw new AppError(
-        "Before-media must be an array",
-        400
-    );
-}
-
-const normalizedBeforeMedia = [
-    ...new Set(beforeMedia.map(String)),
-];
-
-if (normalizedBeforeMedia.length > 0) {
-    const uploadedMedia = await Media.find({
-        _id: { $in: normalizedBeforeMedia },
-        uploadedBy: user.id,
-        type: "image",
-        status: "completed",
-    })
-        .select("_id")
-        .session(session);
-
-    if (uploadedMedia.length !== normalizedBeforeMedia.length) {
-        throw new AppError(
-            "Every attached photo must be a completed image uploaded by you",
-            400
-        );
+    if (!user || user.role !== "customer") {
+        throw new AppError("Only customers can create jobs", 403);
     }
-}
 
-    const [NewJob] = await Job.create([{
-        ...jobData,
-       status:"Created",
-        customer:{
-            userid:user.id,
-            name:user.name,
-            mobileNumber:user.mobileNumber
-                },
-        visualProofs: {
-            beforeMedia: normalizedBeforeMedia,
-            // beforeVideos: beforeVideos || []
+    const {
+        beforeMedia,
+        budget,
+        paymentStatus,
+        ...jobData
+    } = data;
+
+    if (!Array.isArray(beforeMedia)) {
+        throw new AppError("Before-media must be an array", 400);
+    }
+
+    // Remove duplicate media IDs.
+    const normalizedBeforeMedia = [
+        ...new Set(beforeMedia.map(String)),
+    ];
+
+    // Validate uploaded images.
+    if (normalizedBeforeMedia.length > 0) {
+
+        const uploadedMedia = await Media.find({
+            _id: {
+                $in: normalizedBeforeMedia,
             },
-        payments: {
-            budget: budget,
-            paymentStatus: paymentStatus || "Pending"
-            }
-    }],{
-        session
+
+            uploadedBy: user.id,
+            type: "image",
+            status: "completed",
+
+        })
+            .select("_id")
+            .session(session);
+
+        if (uploadedMedia.length !== normalizedBeforeMedia.length) {
+            throw new AppError(
+                "Every attached photo must be a completed image uploaded by you",
+                400
+            );
+        }
     }
-    )
+
+    // Create the Job.
+    const [newJob] = await Job.create(
+        [
+            {
+                ...jobData,
+
+                status: "Created",
+
+                customer: {
+                    userid: user.id,
+                    name: user.name,
+                    mobileNumber: user.mobileNumber,
+                },
+
+                visualProofs: {
+                    beforeMedia: normalizedBeforeMedia,
+                },
+
+                payments: {
+                    budget,
+                    paymentStatus: paymentStatus || "Pending",
+                },
+            },
+        ],
+        {
+            session,
+        }
+    );
+
+    // Write Outbox event in the same transaction.
     await outboxEvent({
         session,
-        eventType:"JOB_CREATED",
 
-        aggregateType:"Job",
+        eventType: "JOB_CREATED",
 
-        aggregateId: NewJob._id,
+        aggregateType: "Job",
 
-        payload:{
-            jobId: NewJob._id.toString(),
+        aggregateId: newJob._id,
+
+        payload: {
+            jobId: newJob._id.toString(),
+
             customerId: user.id.toString(),
-            category:NewJob.category,
-            city:NewJob.address?.city,
-            address:NewJob.address
-        }
-    })
-    // await NewJob.save();  no save required because create only saves 
-    return NewJob
-}
+
+            category: newJob.category,
+
+            city: newJob.address?.city,
+
+            address: newJob.address,
+        },
+    });
+
+    // Job.create() already persists the document.
+    return newJob;
+};
 
 
-// ========================================================================================================================================
-//                                                my jobs  self created or done
-// =====================================================================================================================================
+// ============================================================================
+// FUNCTION: myJobs
+// PURPOSE: Return Jobs visible to the current user.
+// NEXT FUNCTION: getJobs
+// ============================================================================
 
 exports.myJobs = async (user, query = {}) => {
-    if (!user) {
+
+    if (!user || !user.id) {
         throw new AppError("Unauthorized", 401);
     }
 
-    const roles = ["customer", "worker", "admin", "operator"];
+    const allowedRoles = [
+        "customer",
+        "worker",
+        "admin",
+        "operator",
+    ];
+
     const role = String(user.role || "").toLowerCase();
 
-    if (!roles.includes(role)) {
+    if (!allowedRoles.includes(role)) {
         throw new AppError("Access denied", 403);
     }
 
+    // Pagination.
     const requestedPage = Number.parseInt(query.page, 10);
+
     const page =
         Number.isInteger(requestedPage) && requestedPage >= 0
             ? requestedPage
             : 0;
 
     const limit = 20;
+
     const filter = {};
 
-    // Scope ordinary accounts to their own jobs.
+    // Customers and workers can see only their own Jobs.
     if (role === "worker") {
+
         filter["worker.workerid"] = user.id;
+
     } else if (role === "customer") {
+
         filter["customer.userid"] = user.id;
     }
 
-    // Admin and operator can inspect jobs across accounts.
+    // Admins and operators can inspect Jobs across accounts.
     if (query.category) {
         filter.category = query.category;
     }
@@ -141,18 +203,18 @@ exports.myJobs = async (user, query = {}) => {
         filter.subCategory = query.subCategory;
     }
 
+    // Validate status filter.
     if (query.status) {
+
         const allowedStatuses = [
             "Created",
             "Assigned",
             "WorkerAccepted",
             "Checking",
-            "EstimateSubmitted",
             "WaitingCustomerApproval",
             "TemporaryFixApproved",
             "InProgress",
             "WorkCompleted",
-            "VerificationPending",
             "Verified",
             "ReworkRequired",
             "Reject",
@@ -165,12 +227,15 @@ exports.myJobs = async (user, query = {}) => {
         filter.status = query.status;
     }
 
+    // City search.
     if (query.city) {
+
         const escapedCity = String(query.city)
             .trim()
             .replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
         if (escapedCity) {
+
             filter["address.city"] = {
                 $regex: escapedCity,
                 $options: "i",
@@ -182,52 +247,73 @@ exports.myJobs = async (user, query = {}) => {
         .select(
             "title description category subCategory status address.city address.street customer.userid customer.name worker.workerid worker.name worker.mobileNumber payments.budget createdAt updatedAt"
         )
-        .sort({ createdAt: -1, _id: -1 })
+        .sort({
+            createdAt: -1,
+            _id: -1,
+        })
         .skip(page * limit)
         .limit(limit)
         .lean();
 };
 
 
-// ========================================================================================================================================
-//                                                 get Jobs   which are avilable to get done 
-// =====================================================================================================================================
+// ============================================================================
+// FUNCTION: getJobs
+// PURPOSE: Return available Jobs waiting to be assigned.
+// NEXT FUNCTION: getThisJob
+// ============================================================================
 
-exports.getJobs=async(query)=>{
-    const page = Number(query.page)||0
+exports.getJobs = async (query = {}) => {
+
+    const page = Number(query.page) || 0;
+
     const filter = {
-        status :"Created"
-    }
-    if(query.category){
-        filter.category=query.category
-    }
-    if(query.subCategory){
-        filter.subCategory = query.subCategory
-    }
-    if(query.city){
-        filter["address.city"] = query.city
-    }
-    const jobs = await Job.find(filter).select("title category subCategory address.city address.street").limit(20).skip( page *20)
+        status: "Created",
+    };
 
-    return jobs
+    if (query.category) {
+        filter.category = query.category;
+    }
 
-}
+    if (query.subCategory) {
+        filter.subCategory = query.subCategory;
+    }
 
-// ========================================================================================================================================
-//                                                 get details of a perticular job
-// =====================================================================================================================================
+    if (query.city) {
+        filter["address.city"] = query.city;
+    }
 
+    const jobs = await Job.find(filter)
+        .select(
+            "title category subCategory address.city address.street"
+        )
+        .limit(20)
+        .skip(page * 20);
+
+    return jobs;
+};
+
+
+// ============================================================================
+// FUNCTION: getThisJob
+// PURPOSE: Load one Job and populate its media records.
+// NEXT FUNCTION: AssignJob
+// ============================================================================
 
 exports.getThisJob = async (id) => {
+
     const job = await Job.findById(id)
+
         .populate(
             "visualProofs.beforeMedia",
             "url originalName mimeType size status"
         )
+
         .populate(
             "visualProofs.afterMedia",
             "url originalName mimeType size status"
         )
+
         .populate(
             "rework.proofMedia",
             "url originalName mimeType size status"
@@ -239,540 +325,780 @@ exports.getThisJob = async (id) => {
 
     return job;
 };
-// ========================================================================================================================================
-//                                                 AssignJob
-// =====================================================================================================================================
 
-exports.AssignJob = async (job, workerId,user) => {
 
-    return withTransaction(async(session)=>{
+// ============================================================================
+// FUNCTION: AssignJob
+// PURPOSE: Assign an available Job to an online worker.
+// NEXT FUNCTION: RejectJob
+// ============================================================================
 
-    const worker = await User.findOne({
-    _id: workerId,
-    role: "worker",
-}).select(
-    "_id name mobileNumber isOnline lastHeartbeat"
-);
+exports.AssignJob = async (job, workerId, user) => {
 
-if (!worker) {
-    throw new AppError("Worker not found", 404);
-}
-
-const cutoff = new Date(
-    Date.now() - WORKER_HEARTBEAT_TTL_MS
-);
-
-const hasRecentHeartbeat =
-    worker.lastHeartbeat &&
-    worker.lastHeartbeat >= cutoff;
-
-if (!worker.isOnline || !hasRecentHeartbeat) {
+    if (!user || !["admin", "operator"].includes(user.role)) {
     throw new AppError(
-        "Worker is offline or their heartbeat is stale",
-        409
+        "Only admins and operators can assign Jobs",
+        403
     );
 }
 
-    const updatedJob = await Job.findOneAndUpdate(
-        {
-            _id: job.id,
-            status: "Created"
-        },
-        {
-            $set: {
-                worker: {
-                    workerid: worker.id,
-                    name: worker.name,
-                    mobileNumber: worker.mobileNumber
-                },
-                status: "Assigned"
-            }
-        },
-        {
-            new: true,
-            runValidators: true,
-            session
-        }
-        
-    );
+    return withTransaction(async (session) => {
 
-    if (!updatedJob) {
+        // Find the requested worker.
+        const worker = await User.findOne({
+            _id: workerId,
+            role: "worker",
+
+        }).select(
+            "_id name mobileNumber isOnline lastHeartbeat"
+        );
+
+        if (!worker) {
+            throw new AppError("Worker not found", 404);
+        }
+
+        // Check worker heartbeat.
+        const cutoff = new Date(
+            Date.now() - WORKER_HEARTBEAT_TTL_MS
+        );
+
+        const hasRecentHeartbeat =
+            worker.lastHeartbeat &&
+            worker.lastHeartbeat >= cutoff;
+
+        if (!worker.isOnline || !hasRecentHeartbeat) {
+            throw new AppError(
+                "Worker is offline or their heartbeat is stale",
+                409
+            );
+        }
+
+        // Atomic Job assignment.
+        const updatedJob = await Job.findOneAndUpdate(
+
+            {
+                _id: job._id,
+                status: "Created",
+            },
+
+            {
+                $set: {
+
+                    worker: {
+                        workerid: worker._id,
+                        name: worker.name,
+                        mobileNumber: worker.mobileNumber,
+                    },
+
+                    status: "Assigned",
+                },
+            },
+
+            {
+                new: true,
+                runValidators: true,
+                session,
+            }
+        );
+
+        if (!updatedJob) {
+            throw new AppError(
+                "Job is no longer available for assignment",
+                409
+            );
+        }
+
+        // Outbox event.
+        await outboxEvent({
+            session,
+
+            eventType: "JOB_ASSIGNED",
+
+            aggregateType: "Job",
+
+            aggregateId: updatedJob._id,
+
+            payload: {
+
+                jobId: updatedJob._id.toString(),
+
+                fromStatus: "Created",
+
+                toStatus: "Assigned",
+
+                actorId: user.id.toString(),
+
+                customerId: updatedJob.customer?.userid?.toString(),
+
+                workerId: updatedJob.worker?.workerid?.toString(),
+            },
+        });
+
+        return updatedJob;
+    });
+};
+
+
+// ============================================================================
+// FUNCTION: RejectJob
+// PURPOSE: Allow assigned worker to return a Job to the available pool.
+// NEXT FUNCTION: Accepted
+// ============================================================================
+
+exports.RejectJob = async (job, user) => {
+
+    // Verify the persisted user role.
+    const worker = await User.findById(user.id);
+
+    if (!worker || worker.role !== "worker") {
         throw new AppError(
-            "Job is no longer available for assignment",
-            409
+            "Only a worker can reject an assigned job",
+            403
         );
     }
 
-    await outboxEvent({
-        session,
+    return withTransaction(async (session) => {
 
-        eventType: "JOB_ASSIGNED",
+        // Assignment is checked atomically by MongoDB.
+        const updatedJob = await Job.findOneAndUpdate(
 
-        aggregateType:"Job",
+            {
+                _id: job._id,
+                status: "Assigned",
+                "worker.workerid": user.id,
+            },
 
-        aggregateId:updatedJob._id,
+            {
+                $set: {
+                    worker: null,
+                    status: "Created",
+                },
+            },
 
-        payload:{
-            jobId: updatedJob._id.toString(),
+            {
+                new: true,
+                runValidators: true,
+                session,
+            }
+        );
 
-            fromStatus: "Created",
-
-            toStatus: "Assigned",
-
-            actorId:user.id.toString(),
-
-            customerId:updatedJob.customer?.userid?.toString(),
-
-            workerId:updatedJob.worker?.workerid?.toString(),
-
+        if (!updatedJob) {
+            throw new AppError(
+                "Job is no longer assigned to this worker",
+                409
+            );
         }
-    })
 
+        // Outbox event.
+        await outboxEvent({
+            session,
 
-    return updatedJob;
-    })
+            eventType: "JOB_REJECTED",
+
+            aggregateType: "Job",
+
+            aggregateId: updatedJob._id,
+
+            payload: {
+
+                jobId: updatedJob._id.toString(),
+
+                fromStatus: "Assigned",
+
+                toStatus: "Created",
+
+                actorId: user.id.toString(),
+
+                customerId: updatedJob.customer?.userid?.toString(),
+
+                workerId: user.id.toString(),
+            },
+        });
+
+        return updatedJob;
+    });
 };
 
-// =================================================================================================================================
-//                                                      Rejected job
-// =================================================================================================================================
-exports.RejectJob = async(job,user)=>{
-    
-    const worker = await User.findById(user.id);
-    
-    if(!worker || worker.role !=="worker"){
-        throw new AppError("worker not found",400);    
-        }
-    if(job.worker?.workerid?.toString()!== user.id.toString()){
-        throw new AppError("This job is not Assigned to you",403)
+
+// ============================================================================
+// FUNCTION: Accepted
+// PURPOSE: Allow the assigned worker to accept their Job.
+// NEXT FUNCTION: updateStatus
+// ============================================================================
+
+exports.Accepted = async (job, user) => {
+
+    if (!user || user.role !== "worker") {
+        throw new AppError(
+            "Only workers can accept assigned jobs",
+            403
+        );
     }
-    return withTransaction(async(session)=>{
 
-    const updatedJob = await Job.findOneAndUpdate({
-        _id:job.id,
-        status:"Assigned",
-        "worker.workerid":user.id
-    },{
-        $set:{
-            worker:null,
-            status:"Created"
-        }
-    },{
-        new:true,
-        runValidators: true,
-        session
-    }
-        
-    )
-    if(!updatedJob){
-        throw new AppError( "Job is no longer assigned to this worker",409)
-    }
-    // job.worker=null
-    // job.status="Created"
-    // await job.save()
+    return withTransaction(async (session) => {
 
-    
-    await outboxEvent({
-        session,
+        // Assignment predicate prevents another worker or stale request
+        // from accepting this Job.
+        const updatedJob = await Job.findOneAndUpdate(
 
-        eventType:"JOB_REJECTED",
+            {
+                _id: job._id,
+                status: "Assigned",
+                "worker.workerid": user.id,
+            },
 
-        aggregateType:"Job",
+            {
+                $set: {
 
-        aggregateId:updatedJob._id,
+                    worker: {
+                        workerid: user.id,
+                        name: user.name,
+                        mobileNumber: user.mobileNumber,
+                    },
 
-        payload:{
-            jobId: updatedJob._id.toString(),
-
-            fromStatus: "Assigned",
-
-            toStatus: "Created",
-
-            actorId:user.id.toString(),
-
-            customerId:updatedJob.customer?.userid?.toString(),
-
-            workerId:user.id.toString(),
-
-        }
-    })
-
-    return updatedJob
-})
-}
-
-
-
-// ========================================================================================================================================
-//                                                 Accepted the job
-// =====================================================================================================================================
-
-exports.Accepted = async(job,user)=>{
-
-    
-    if(!job.worker?.workerid||job.worker.workerid.toString() !==user.id){ 
-         // this search for worker? workerid if found it stops dubilicate accepts
-            throw new AppError("this was not assigned to you",403)
-        }
-
-    return withTransaction(async(session)=>{
-    const updateJob = await Job.findOneAndUpdate(
-        {
-            _id:job.id,
-            status:"Assigned",
-            "worker.workerid": user.id
-        },{
-            $set:{
-                worker:{
-                    workerid:user.id,
-                    name:user.name,
-                    mobileNumber:user.mobileNumber
+                    status: "WorkerAccepted",
                 },
-                status:"WorkerAccepted"
-                
+            },
+
+            {
+                new: true,
+                runValidators: true,
+                session,
             }
-        },{
-            new: true,
-            runValidators: true,
-        
-            session
-        }
-    )
-        // job.worker={
-        //     workerid:user.id,
-        //     name:user.name,
-        //     mobileNumber:user.mobileNumber
-        // }
+        );
 
-        // job.status = "WorkerAccepted"
-
-        // await job.save()
-
-        if(!updateJob){
-            throw new AppError("job has alreadyy been assigned ")
-        }
-
-
-        await outboxEvent({
-        session,
-
-        eventType:"JOB_ACCEPTED",
-
-        aggregateType:"Job",
-
-        aggregateId:updateJob._id,
-
-        payload:{
-            jobId: updateJob._id.toString(),
-
-            fromStatus:"Assigned",
-
-            toStatus: "WorkerAccepted",
-
-            actorId:user.id.toString(),
-
-            customerId:updateJob.customer?.userid?.toString(),
-
-            workerId:updateJob.worker?.workerid?.toString(),
-
-        }
-    })
-
-        return updateJob
-        })
-}
-
-// ========================================================================================================================================
-//                                                 Update the Job Status
-// =====================================================================================================================================
-
-exports.updateStatus = async(job,user,newStatus)=>{
-        
-
-        const currentStatus = job.status;
-
-        const currentWorkflow = workflow[currentStatus];
-
-        if (!currentWorkflow) {
+        if (!updatedJob) {
             throw new AppError(
+                "Job is no longer assigned to you or has already been accepted",
+                409
+            );
+        }
+
+        // Outbox event.
+        await outboxEvent({
+            session,
+
+            eventType: "JOB_ACCEPTED",
+
+            aggregateType: "Job",
+
+            aggregateId: updatedJob._id,
+
+            payload: {
+
+                jobId: updatedJob._id.toString(),
+
+                fromStatus: "Assigned",
+
+                toStatus: "WorkerAccepted",
+
+                actorId: user.id.toString(),
+
+                customerId: updatedJob.customer?.userid?.toString(),
+
+                workerId: updatedJob.worker?.workerid?.toString(),
+            },
+        });
+
+        return updatedJob;
+    });
+};
+
+
+// ============================================================================
+// FUNCTION: updateStatus
+// PURPOSE: Validate workflow transition and atomically update Job status.
+// NEXT FUNCTION: EstimateSubmitted
+// ============================================================================
+
+exports.updateStatus = async (job, user, newStatus) => {
+
+    if (!job || !user || !user.id || !user.role) {
+        throw new AppError("Unauthorized", 401);
+    }
+
+    const currentStatus = job.status;
+
+    // Get workflow configuration.
+    const currentWorkflow = workflow[currentStatus];
+
+    if (!currentWorkflow) {
+        throw new AppError(
             "Invalid workflow state",
             400
         );
-        }
+    }
 
-        if (!currentWorkflow.next.includes(newStatus)) {
-            throw new AppError(
+    // Validate requested transition.
+    if (!currentWorkflow.next.includes(newStatus)) {
+        throw new AppError(
             `Cannot move from ${currentStatus} to ${newStatus}`,
             400
         );
-        }
+    }
 
-        const allowedActors = currentWorkflow.actor;
+    // The current status defines the allowed actors.
+    const allowedActors = currentWorkflow.actor;
 
-        const userRole = user.role;
-
-        if (!allowedActors.includes(userRole)) {
-            throw new AppError(
+    if (!allowedActors.includes(user.role)) {
+        throw new AppError(
             `Only ${allowedActors.join(", ")} can update this status`,
             403
         );
-        }
+    }
 
-        return withTransaction(async(session)=>{
+    // Middleware checks initial access.
+    // Database filters protect the actual mutation against stale requests.
+    const filter = {
+
+        _id: job._id,
+
+        status: currentStatus,
+    };
+
+    // Customer ownership must still match during the database write.
+    if (user.role === "customer") {
+
+        filter["customer.userid"] = user.id;
+
+    }
+
+    // Worker assignment must still match during the database write.
+    else if (user.role === "worker") {
+
+        filter["worker.workerid"] = user.id;
+
+    }
+
+    // Admin and operator can bypass ownership/assignment.
+    else if (!["admin", "operator"].includes(user.role)) {
+
+        throw new AppError("Not authorized", 403);
+    }
+
+    return withTransaction(async (session) => {
+
         const updatedJob = await Job.findOneAndUpdate(
-        {
-        _id: job.id,
-        status: currentStatus
-        },
-        {
-        $set: {
-            status: newStatus
-        }
-        },
-        {
-        new: true,
-        runValidators: true,
-        session
-        }
+
+            filter,
+
+            {
+                $set: {
+                    status: newStatus,
+                },
+            },
+
+            {
+                new: true,
+                runValidators: true,
+                session,
+            }
         );
-        if(!updatedJob){
-            throw new AppError ("status of job was not updated, try again ",409)
+
+        if (!updatedJob) {
+            throw new AppError(
+                "Job status was not updated because its status or access conditions changed; try again",
+                409
+            );
         }
 
+        // Outbox event.
         await outboxEvent({
-        session,
+            session,
 
-        eventType:"JOB_STATUS_UPDATED",
+            eventType: "JOB_STATUS_UPDATED",
 
-        aggregateType:"Job",
+            aggregateType: "Job",
 
-        aggregateId:updatedJob._id,
+            aggregateId: updatedJob._id,
 
-        payload:{
-            jobId: updatedJob._id.toString(),
+            payload: {
 
-            fromStatus:currentStatus,
+                jobId: updatedJob._id.toString(),
 
-            toStatus: newStatus,
+                fromStatus: currentStatus,
 
-            actorId:user.id.toString(),
+                toStatus: newStatus,
 
-            customerId:updatedJob.customer?.userid?.toString(),
+                actorId: user.id.toString(),
 
-            workerId:updatedJob.worker?.workerid?.toString(),
+                customerId: updatedJob.customer?.userid?.toString(),
 
-        }
-    })
+                workerId: updatedJob.worker?.workerid?.toString(),
+            },
+        });
 
         return updatedJob;
-    })
-}
+    });
+};
 
-// ========================================================================================================================================
-//                                                    Estimate cost of the job
-// =====================================================================================================================================
 
-exports.EstimateSubmitted = async (job, user, budget, actualProblem) => {
-    if (budget === undefined || budget === null || budget <= 0) {
-        throw new AppError("Valid budget is required", 400);
+// ============================================================================
+// FUNCTION: EstimateSubmitted
+// PURPOSE: Save estimate and move Job to customer approval.
+// NEXT FUNCTION: WorkCompleted
+// ============================================================================
+
+exports.EstimateSubmitted = async (
+    job,
+    user,
+    budget,
+    actualProblem
+) => {
+
+    if (!user || !user.id) {
+        throw new AppError("Unauthorized", 401);
     }
 
-    if (!actualProblem || !actualProblem.trim()) {
-        throw new AppError("Actual problem is required", 400);
-    }
-    return withTransaction(async(session)=>{
-    const updatedJob = await Job.findOneAndUpdate(
-        {
-            _id: job.id,
-            status: "Checking",
-            "worker.workerid": user.id
-        },
-        {
-            $set: {
-                EstimateSubmitted: {
-                    budget,
-                    actualProblem: actualProblem.trim()
-                },
-                status: "WaitingCustomerApproval"
-            }
-        },
-        {
-            new: true,
-            runValidators: true,
-            session
-        }
-    );
+    // Match the actor policy in workflow.Checking.
+    const allowedRoles = [
+        "worker",
+        "admin",
+        "operator",
+    ];
 
-    if (!updatedJob) {
+    if (!allowedRoles.includes(user.role)) {
         throw new AppError(
-            "Estimate cannot be submitted because the job is no longer in Checking status",
-            409
+            "Not authorized to submit this estimate",
+            403
         );
     }
 
-    await outboxEvent({
-        session,
+    // Validate budget.
+    if (
+        budget === undefined ||
+        budget === null ||
+        budget <= 0
+    ) {
+        throw new AppError(
+            "Valid budget is required",
+            400
+        );
+    }
 
-        eventType:"JOB_ESTIMATE_SUBMITTED",
+    // Validate actual problem.
+    if (
+        typeof actualProblem !== "string" ||
+        !actualProblem.trim()
+    ) {
+        throw new AppError(
+            "Actual problem is required",
+            400
+        );
+    }
 
-        aggregateType:"Job",
+    // Base filter.
+    const filter = {
 
-        aggregateId:updatedJob._id,
+        _id: job._id,
 
-        payload:{
-            jobId: updatedJob._id.toString(),
+        status: "Checking",
+    };
 
-            fromStatus:"Checking",
+    // Worker must still be assigned.
+    if (user.role === "worker") {
 
-            toStatus: "WaitingCustomerApproval",
+        filter["worker.workerid"] = user.id;
+    }
 
-            actorId:user.id.toString(),
+    // Admin/operator do not require worker assignment.
 
-            customerId:updatedJob.customer?.userid?.toString(),
+    return withTransaction(async (session) => {
 
-            workerId:updatedJob.worker?.workerid?.toString(),
+        const updatedJob = await Job.findOneAndUpdate(
 
+            filter,
+
+            {
+                $set: {
+
+                    EstimateSubmitted: {
+
+                        budget,
+
+                        actualProblem: actualProblem.trim(),
+                    },
+
+                    status: "WaitingCustomerApproval",
+                },
+            },
+
+            {
+                new: true,
+                runValidators: true,
+                session,
+            }
+        );
+
+        if (!updatedJob) {
+            throw new AppError(
+                "Estimate cannot be submitted because the Job is no longer in Checking status or the worker assignment has changed",
+                409
+            );
         }
-    })
 
+        // Outbox event.
+        await outboxEvent({
+            session,
 
-    return updatedJob;
-})
+            eventType: "JOB_ESTIMATE_SUBMITTED",
+
+            aggregateType: "Job",
+
+            aggregateId: updatedJob._id,
+
+            payload: {
+
+                jobId: updatedJob._id.toString(),
+
+                fromStatus: "Checking",
+
+                toStatus: "WaitingCustomerApproval",
+
+                actorId: user.id.toString(),
+
+                customerId: updatedJob.customer?.userid?.toString(),
+
+                workerId: updatedJob.worker?.workerid?.toString(),
+            },
+        });
+
+        return updatedJob;
+    });
 };
 
-// ========================================================================================================================================
-//                                                 Work completed
-// =====================================================================================================================================
 
-exports.WorkCompleted = async (job, user, afterMedia) => {
-    if (!Array.isArray(afterMedia) || afterMedia.length === 0) {
+// ============================================================================
+// FUNCTION: WorkCompleted
+// PURPOSE: Save after-work evidence and move Job to WorkCompleted.
+// NEXT FUNCTION: ReworkRequired
+// ============================================================================
+
+exports.WorkCompleted = async (
+    job,
+    user,
+    afterMedia
+) => {
+
+    if (!user || !user.id) {
+        throw new AppError("Unauthorized", 401);
+    }
+
+    // Only workers, admins and operators can complete Jobs.
+    if (!["worker", "admin", "operator"].includes(user.role)) {
+
+        throw new AppError(
+            "Not authorized to complete this job",
+            403
+        );
+    }
+
+    // Validate after-work evidence.
+    if (
+        !Array.isArray(afterMedia) ||
+        afterMedia.length === 0
+    ) {
         throw new AppError(
             "At least one after-work media item is required",
             400
         );
     }
-    return withTransaction(async(session)=>{
-    const updatedJob = await Job.findOneAndUpdate(
-        {
-            _id: job.id,
-            status: "InProgress",
-            "worker.workerid": user.id
-        },
-        {
-            $set: {
-                "visualProofs.afterMedia": afterMedia,
-                status: "WorkCompleted"
-            }
-        },
-        {
-            new: true,
-            runValidators: true,
-        
-            session
-        }
-    );
 
-    if (!updatedJob) {
+    // Base database filter.
+    const filter = {
+
+        _id: job._id,
+
+        status: "InProgress",
+    };
+
+    // Worker assignment must still match at write time.
+    if (user.role === "worker") {
+
+        filter["worker.workerid"] = user.id;
+    }
+
+    // Admin/operator bypass assignment requirement.
+
+    return withTransaction(async (session) => {
+
+        const updatedJob = await Job.findOneAndUpdate(
+
+            filter,
+
+            {
+                $set: {
+
+                    "visualProofs.afterMedia": afterMedia,
+
+                    status: "WorkCompleted",
+                },
+            },
+
+            {
+                new: true,
+                runValidators: true,
+                session,
+            }
+        );
+
+        if (!updatedJob) {
+            throw new AppError(
+                "Job is no longer available for completion or the worker assignment has changed",
+                409
+            );
+        }
+
+        // Outbox event.
+        await outboxEvent({
+            session,
+
+            eventType: "JOB_WORK_COMPLETED",
+
+            aggregateType: "Job",
+
+            aggregateId: updatedJob._id,
+
+            payload: {
+
+                jobId: updatedJob._id.toString(),
+
+                fromStatus: "InProgress",
+
+                toStatus: "WorkCompleted",
+
+                actorId: user.id.toString(),
+
+                customerId: updatedJob.customer?.userid?.toString(),
+
+                workerId: updatedJob.worker?.workerid?.toString(),
+            },
+        });
+
+        return updatedJob;
+    });
+};
+
+
+// ============================================================================
+// FUNCTION: ReworkRequired
+// PURPOSE: Save customer rework evidence and move Job to ReworkRequired.
+// NEXT FUNCTION: End of Job.Services.js
+// ============================================================================
+
+exports.ReworkRequired = async (
+    job,
+    user,
+    reworkProof
+) => {
+
+    if (!user || !user.id) {
+        throw new AppError("Unauthorized", 401);
+    }
+
+    // Customers, admins and operators can request rework.
+    if (!["customer", "admin", "operator"].includes(user.role)) {
+
         throw new AppError(
-            "Job is no longer available for completion",
-            409
+            "Not authorized to request rework",
+            403
         );
     }
 
-    await outboxEvent({
-        session,
-
-        eventType: "JOB_WORK_COMPLETED",
-
-        aggregateType:"Job",
-
-        aggregateId:updatedJob._id,
-
-        payload:{
-            jobId: updatedJob._id.toString(),
-
-            fromStatus:"InProgress",
-
-            toStatus: "WorkCompleted",
-
-            actorId:user.id.toString(),
-
-            customerId:updatedJob.customer?.userid?.toString(),
-
-            workerId:updatedJob.worker?.workerid?.toString(),
-
-        }
-    })
-
-    return updatedJob;
-})
-};
-
-// ========================================================================================================================================
-//                                                 re work required
-// =====================================================================================================================================
-exports.ReworkRequired = async (job, user, reworkProof) => {
-    if (!Array.isArray(reworkProof) || reworkProof.length === 0) {
+    // Validate rework proof.
+    if (
+        !Array.isArray(reworkProof) ||
+        reworkProof.length === 0
+    ) {
         throw new AppError(
             "At least one rework proof media item is required",
             400
         );
     }
-    return withTransaction(async(session)=>{
-    const updatedJob = await Job.findOneAndUpdate(
-    {
-        _id: job.id,
+
+    // Base database filter.
+    const filter = {
+
+        _id: job._id,
+
         status: "WorkCompleted",
-        "customer.userid": user.id
-    },
-    {
-        $set: {
-            rework: {
-                proofMedia: reworkProof,
-                requestedBy: user.id,
-                requestedAt: new Date()
+    };
+
+    // Customer ownership must still match at write time.
+    if (user.role === "customer") {
+
+        filter["customer.userid"] = user.id;
+    }
+
+    // Admin/operator bypass ownership requirement.
+
+    return withTransaction(async (session) => {
+
+        const updatedJob = await Job.findOneAndUpdate(
+
+            filter,
+
+            {
+                $set: {
+
+                    rework: {
+
+                        proofMedia: reworkProof,
+
+                        requestedBy: user.id,
+
+                        requestedAt: new Date(),
+                    },
+
+                    status: "ReworkRequired",
+                },
             },
-            status: "ReworkRequired"
-        }
-    },
-    {
-        new: true,
-        runValidators: true,
-        session
-    }
-);
-    if (!updatedJob) {
-        throw new AppError(
-            "Rework cannot be requested because the job is no longer awaiting verification",
-            409
+
+            {
+                new: true,
+                runValidators: true,
+                session,
+            }
         );
-    }
 
-    await outboxEvent({
-        session,
-
-        eventType: "JOB_REWORK_REQUIRED",
-
-        aggregateType:"Job",
-
-        aggregateId:updatedJob._id,
-
-        payload:{
-            jobId: updatedJob._id.toString(),
-
-            fromStatus:"WorkCompleted",
-
-            toStatus: "ReworkRequired",
-
-            actorId:user.id.toString(),
-
-            customerId:updatedJob.customer?.userid?.toString(),
-
-            workerId:updatedJob.worker?.workerid?.toString(),
-
+        if (!updatedJob) {
+            throw new AppError(
+                "Rework cannot be requested because the Job is no longer awaiting verification or ownership has changed",
+                409
+            );
         }
-    })
 
-    return updatedJob;
-})
+        // Outbox event.
+        await outboxEvent({
+            session,
+
+            eventType: "JOB_REWORK_REQUIRED",
+
+            aggregateType: "Job",
+
+            aggregateId: updatedJob._id,
+
+            payload: {
+
+                jobId: updatedJob._id.toString(),
+
+                fromStatus: "WorkCompleted",
+
+                toStatus: "ReworkRequired",
+
+                actorId: user.id.toString(),
+
+                customerId: updatedJob.customer?.userid?.toString(),
+
+                workerId: updatedJob.worker?.workerid?.toString(),
+            },
+        });
+
+        return updatedJob;
+    });
 };
+
+
+// ============================================================================
+// END OF JOB SERVICE
+// ============================================================================

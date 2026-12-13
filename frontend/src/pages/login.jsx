@@ -1,13 +1,15 @@
-import { useAuth } from "../context/AuthContext";
-import { useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
 
+import { useState } from "react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+
+import { useAuth } from "../context/authContext";
 import { Login as loginUser } from "../services/auth.service";
 
-import "../css/login.css"
+import "../css/login.css";
 
 function Login() {
     const navigate = useNavigate();
+    const location = useLocation();
 
     const [formData, setFormData] = useState({
         email: "",
@@ -16,6 +18,8 @@ function Login() {
 
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [errorMessage, setErrorMessage] = useState("");
+
+    const { login: establishSession } = useAuth();
 
     function handleChange(event) {
         const { name, value } = event.target;
@@ -27,7 +31,6 @@ function Login() {
 
         setErrorMessage("");
     }
-    const { login: establishSession } = useAuth();
 
     async function handleSubmit(event) {
         event.preventDefault();
@@ -45,13 +48,12 @@ function Login() {
                 password: formData.password,
             });
 
-            const token = response.data?.token;
+            const accessToken = response.data?.accessToken;
             const user = response.data?.user;
 
-            // Do not treat an incomplete response as a successful login.
             if (
-                typeof token !== "string" ||
-                token.length === 0 ||
+                typeof accessToken !== "string" ||
+                accessToken.length === 0 ||
                 !user ||
                 typeof user !== "object"
             ) {
@@ -61,48 +63,31 @@ function Login() {
                 return;
             }
 
-            // Preserve the existing authentication mechanism for now.
             try {
-                localStorage.setItem("token", token);
-                localStorage.setItem("user", JSON.stringify(user));
-            } catch {
-                // Avoid leaving a partially saved session.
-                try {
-                    localStorage.removeItem("token");
-                    localStorage.removeItem("user");
-                } catch {
-                    // Storage may be unavailable entirely.
-                }
-
+                establishSession({
+                    token: accessToken,
+                    user,
+                });
+            } catch (sessionError) {
                 setErrorMessage(
-                    "Your session could not be saved in this browser. Check your browser storage settings."
+                    sessionError instanceof Error
+                        ? sessionError.message
+                        : "Unable to establish your session."
                 );
                 return;
             }
 
-                        
-            try {
-                establishSession({ token, user });
+            const destination =
+                location.state?.from?.pathname || "/dashboard";
 
-                navigate("/dashboard", { replace: true });
-            } catch (sessionError) {
-                    setErrorMessage(
-                        sessionError instanceof Error
-                            ? sessionError.message
-                            : "Unable to establish your session."
-                    );
-                return;
-            }
+            navigate(destination, { replace: true });
         } catch (error) {
             if (error.response) {
                 const status = error.response.status;
-                const serverMessage =
-                    error.response.data?.message;
+                const serverMessage = error.response.data?.message;
 
                 if (status === 401) {
-                    setErrorMessage(
-                        "Email or password is incorrect."
-                    );
+                    setErrorMessage("Email or password is incorrect.");
                 } else if (status === 400) {
                     setErrorMessage(
                         serverMessage ||
@@ -117,9 +102,7 @@ function Login() {
                         "The MahaaFix server encountered a problem. Please try again later."
                     );
                 } else {
-                    setErrorMessage(
-                        serverMessage || "Login failed."
-                    );
+                    setErrorMessage(serverMessage || "Login failed.");
                 }
             } else if (error.request) {
                 if (
@@ -153,9 +136,7 @@ function Login() {
                 <header className="Login-header">
                     <p className="Login-eyebrow">MAHAAFIX</p>
 
-                    <h1 id="login-heading">
-                        Welcome back
-                    </h1>
+                    <h1 id="login-heading">Welcome back</h1>
 
                     <p>
                         Sign in to continue to your MahaaFix account.
@@ -183,7 +164,7 @@ function Login() {
                         </label>
 
                         <input
-                            id="login-email"
+                              id="login-email"
                             type="email"
                             name="email"
                             value={formData.email}
@@ -225,18 +206,14 @@ function Login() {
                         type="submit"
                         disabled={isSubmitting}
                     >
-                        {isSubmitting
-                            ? "Signing in..."
-                            : "Sign in"}
+                        {isSubmitting ? "Signing in..." : "Sign in"}
                     </button>
                 </form>
 
                 <footer className="Signup-navigation">
                     <p>Don't have an account?</p>
 
-                    <Link to="/signup">
-                        Create an account
-                    </Link>
+                    <Link to="/signup">Create an account</Link>
                 </footer>
             </section>
         </main>

@@ -1,7 +1,7 @@
 
 import { Link } from "react-router-dom";
+import { useAuth } from "../context/authContext";
 
-import { useAuth } from "../context/AuthContext";
 import "../css/Dashboard.css";
 
 const roleDetails = {
@@ -199,7 +199,7 @@ function Dashboard() {
                     </div>
 
                     <div className="dashboard-action-grid">
-                        {actions.map((action) => (
+                        {visibleActions.map((action) => (
                             <Link
                                 key={action.title}
                                 to={action.to}

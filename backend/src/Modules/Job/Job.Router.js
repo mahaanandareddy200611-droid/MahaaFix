@@ -5,7 +5,7 @@ const isWorker = require("../../middleware/isWorker")
 const isAssignedWorker = require("../../middleware/isAssignedWorker");
 const inJobWorkers = require("../../middleware/inJobWorkers")
 const loadJob = require("../../middleware/loadJob")
-const { createJobs,myJobs ,getJobs,getThisJob,AssignJob,Accepted,Rejected,updateStatus,
+const { createJobs,myJobs ,getJobs,getThisJob,AssignJob,Accepted,Rejected,resumeAfterRework,
     reachedLocation,EstimateSubmitted,Approval,WorkCompleted,verified,ReworkRequired } = require("./Job.Controller");
 const  validate  = require("../../utils/validate");
 const { createjob } = require("./Job.Validator");
@@ -31,7 +31,7 @@ jobrouter.patch("/:id/accepted", Auth,isWorker,loadJob,idempotancyMiddleware,Acc
 
 jobrouter.patch("/:id/reject",Auth,isWorker,loadJob,idempotancyMiddleware,Rejected);
 
-jobrouter.patch("/:id/status", Auth,loadJob,inJobWorkers,idempotancyMiddleware, updateStatus);
+jobrouter.patch("/:id/resume", Auth,loadJob,inJobWorkers,idempotancyMiddleware, resumeAfterRework);
 
 jobrouter.patch("/:id/checking",Auth,loadJob,inJobWorkers,idempotancyMiddleware,reachedLocation)
 

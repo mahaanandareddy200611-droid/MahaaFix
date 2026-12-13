@@ -1,5 +1,5 @@
-import AppRoutes from "./routes/appRouters";
-import { AuthProvider } from "./context/AuthContext";
+import AppRoutes from "./routes/appRouters.jsx";
+import { AuthProvider } from "./context/AuthContext.jsx";
 
 function App() {
     return (

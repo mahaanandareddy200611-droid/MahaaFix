@@ -2,7 +2,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
-import { useAuth } from "../context/AuthContext";
 import { createJob } from "../services/job.service";
 import { uploadMedia } from "../services/media.service";
 
@@ -44,7 +43,6 @@ const MAX_FILES = 6;
 
 function CreateJob() {
     const navigate = useNavigate();
-    const { user } = useAuth();
 
     const [form, setForm] = useState(initialForm);
     const [selectedFiles, setSelectedFiles] = useState([]);

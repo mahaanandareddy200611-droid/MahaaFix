@@ -1,5 +1,6 @@
 
 require("dotenv").config();
+const cookieParser = require("cookie-parser");
 const express = require("express");
 
 
@@ -16,9 +17,11 @@ const notFound = require("./middleware/notFound");
 
 
 app.use(cors({
-    origin: process.env.frontend_url
+    origin: process.env.frontend_url,
+    credentials: true
 }));
 app.use(express.json());
+app.use(cookieParser());
 
 // routes
 app.use("/profile", userroutes);

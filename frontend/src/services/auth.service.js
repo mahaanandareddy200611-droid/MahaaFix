@@ -1,44 +1,85 @@
-
 import api from "../api/api";
+import {
+    clearPendingRefreshRequestId,
+} from "../api/api";
 
 const AUTH_BASE_URL = "/api/v1/auth";
 
-// Authenticate an existing user.
-export const Login = (data) => {
-    return api.post(`${AUTH_BASE_URL}/login`, data);
+export const Login = async (data) => {
+    const response = await api.post(
+        `${AUTH_BASE_URL}/login`,
+        data,
+        {
+            skipAuthorization: true,
+            skipAuthRefresh: true,
+        }
+    );
+
+    // A newly authenticated session must not reuse an old
+    // pending refresh request ID from a previous session.
+    clearPendingRefreshRequestId();
+
+    return response;
 };
 
-// Register a new user.
+export const Logout = () => {
+    return api.post(
+        `${AUTH_BASE_URL}/logout`,
+        {},
+        {
+            skipAuthorization: true,
+            skipAuthRefresh: true,
+            headers: {
+                "X-Requested-With": "XMLHttpRequest",
+            },
+        }
+    );
+};
+
 export const Signup = (data) => {
-    return api.post(`${AUTH_BASE_URL}/signup`, data);
+    return api.post(
+        `${AUTH_BASE_URL}/signup`,
+        data,
+        {
+            skipAuthorization: true,
+            skipAuthRefresh: true,
+        }
+    );
 };
 
-// Request a password-reset OTP.
 export const Forgotpassword = (data) => {
     return api.post(
         `${AUTH_BASE_URL}/forget-password`,
-        data
+        data,
+        {
+            skipAuthorization: true,
+            skipAuthRefresh: true,
+        }
     );
 };
 
-// Verify the password-reset OTP.
 export const VerifyOTP = (data) => {
     return api.post(
         `${AUTH_BASE_URL}/verify-reset-otp`,
-        data
+        data,
+        {
+            skipAuthorization: true,
+            skipAuthRefresh: true,
+        }
     );
 };
 
-// Set the new password.
 export const ChangePassword = (data) => {
     return api.post(
         `${AUTH_BASE_URL}/reset-password`,
-        data
+        data,
+        {
+            skipAuthorization: true,
+            skipAuthRefresh: true,
+        }
     );
 };
 
-// Existing dashboard helper, retained for compatibility.
-// We can move it to job.service.js when we implement the Jobs feature.
 export const Dashboard = () => {
     return api.get("/api/v1/jobs/my-jobs");
 };

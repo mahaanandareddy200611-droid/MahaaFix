@@ -4,7 +4,6 @@ import {
     Routes,
     Route,
     Navigate,
-    Link,
 } from "react-router-dom";
 
 import Login from "../pages/login";
@@ -58,35 +57,21 @@ function AppRoutes() {
 
                 {/* All authenticated users */}
                 <Route element={<ProtectedRoute />}>
-                    <Route path="/dashboard" element={<Dashboard />} />
+    <Route path="/dashboard" element={<Dashboard />} />
     <Route path="/jobs" element={<Jobs />} />
     <Route path="/jobs/:id" element={<JobDetails />} />
     <Route path="/profile" element={<Profile />} />
 
-                    
+    <Route
+        path="/work-records/:id"
+        element={<WorkRecordDetails />}
+    />
 
-                    <Route
-                        path="/jobs"
-                        element={<Jobs />}
-                    />
-
-                    {/* Resource ownership is checked by the backend */}
-                    <Route
-                        path="/jobs/:id"
-                        element={<JobDetails />}
-                    />
-
-                    <Route
-                        path="/work-records/:id"
-                        element={<WorkRecordDetails />}
-                    />
-
-                    {/* Preserve the previous URL format */}
-                    <Route
-                        path="/workRecords/:id"
-                        element={<WorkRecordDetails />}
-                    />
-                </Route>
+    <Route
+        path="/workRecords/:id"
+        element={<WorkRecordDetails />}
+    />
+</Route>
 
                 {/* Customer-only pages */}
                 <Route

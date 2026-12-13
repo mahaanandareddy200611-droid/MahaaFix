@@ -332,7 +332,7 @@ export function resumeJobAfterRework(id, key) {
   const jobId = requireId(id);
 
   return api.patch(
-    `${JOBS_URL}/${jobId}/status`,
+    `${JOBS_URL}/${jobId}/resume`,
     {
       newStatus: "InProgress",
     },

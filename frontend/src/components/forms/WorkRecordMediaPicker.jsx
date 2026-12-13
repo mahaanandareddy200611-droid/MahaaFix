@@ -1,5 +1,4 @@
-
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import "../../css/WorkRecordMediaPicker.css";
 
 const MAX_FILES = 6;
@@ -22,29 +21,37 @@ function WorkRecordMediaPicker({
     const inputId = useId();
     const [error, setError] = useState("");
     const [previews, setPreviews] = useState([]);
+    const previewUrls = useRef(new Map());
 
+    // Revoke URLs for files removed outside this component as well.
     useEffect(() => {
-        const items = files.map((file) => ({
-            file,
-            url: file.type.startsWith("image/")
-                ? URL.createObjectURL(file)
-                : null,
-        }));
+        const activeFiles = new Set(files);
+        const urls = previewUrls.current;
 
-        setPreviews(items);
+        for (const [file, url] of urls.entries()) {
+            if (!activeFiles.has(file)) {
+                URL.revokeObjectURL(url);
+                urls.delete(file);
+            }
+        }
 
-        return () => {
-            items.forEach((item) => {
-                if (item.url) URL.revokeObjectURL(item.url);
-            });
-        };
     }, [files]);
 
-    function handleSelection(event) {
-        const selected = Array.from(
-            event.target.files || []
-        );
+    // Copy the ref during setup so cleanup uses the same Map instance.
+    useEffect(() => {
+        const urls = previewUrls.current;
 
+        return () => {
+            for (const url of urls.values()) {
+                URL.revokeObjectURL(url);
+            }
+
+            urls.clear();
+        };
+    }, []);
+
+    function handleSelection(event) {
+        const selected = Array.from(event.target.files || []);
         event.target.value = "";
 
         if (files.length + selected.length > MAX_FILES) {
@@ -53,9 +60,7 @@ function WorkRecordMediaPicker({
         }
 
         const invalid = selected.find(
-            (file) =>
-                !supportedType(file) ||
-                file.size > MAX_BYTES
+            (file) => !supportedType(file) || file.size > MAX_BYTES
         );
 
         if (invalid) {
@@ -80,14 +85,47 @@ function WorkRecordMediaPicker({
             return;
         }
 
+        // Create preview URLs in the file-selection event handler.
+        const newPreviews = unique.map((file) => {
+            let url = null;
+
+            if (file.type.startsWith("image/")) {
+                url = URL.createObjectURL(file);
+                previewUrls.current.set(file, url);
+            }
+
+            return { file, url };
+        });
+
+        setPreviews((current) => [
+            ...current.filter((item) => files.includes(item.file)),
+            ...newPreviews,
+        ]);
         onChange([...files, ...unique]);
         setError("");
     }
 
     function removeFile(index) {
-        onChange(files.filter((_, i) => i !== index));
+        const item = previews.filter((preview) => files.includes(preview.file))[index];
+
+        if (!item) return;
+
+        if (item.url) {
+            URL.revokeObjectURL(item.url);
+            previewUrls.current.delete(item.file);
+        }
+
+        setPreviews((current) =>
+            current.filter((preview) => preview.file !== item.file)
+        );
+
+        onChange(files.filter((file) => file !== item.file));
         setError("");
     }
+
+    const visiblePreviews = previews.filter((item) =>
+        files.includes(item.file)
+    );
 
     return (
         <section className="record-media-picker">
@@ -106,9 +144,7 @@ function WorkRecordMediaPicker({
                 className="record-media-select"
                 htmlFor={inputId}
             >
-                <span className="record-media-select-icon">
-                    +
-                </span>
+                <span className="record-media-select-icon">+</span>
 
                 <span>
                     <strong>Select files</strong>
@@ -132,9 +168,9 @@ function WorkRecordMediaPicker({
                 </p>
             )}
 
-            {previews.length > 0 && (
+            {visiblePreviews.length > 0 && (
                 <div className="record-media-grid">
-                    {previews.map((item, index) => (
+                    {visiblePreviews.map((item, index) => (
                         <article
                             className="record-media-item"
                             key={`${item.file.name}-${item.file.lastModified}-${index}`}
@@ -159,7 +195,6 @@ function WorkRecordMediaPicker({
 
                             <div className="record-media-item-details">
                                 <span>{item.file.name}</span>
-
                                 <small>
                                     {(item.file.size / 1024).toFixed(0)} KB
                                 </small>

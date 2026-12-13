@@ -4,7 +4,7 @@ const workflow ={
     actor:["admin","operator"]
     },
     Assigned:{
-        next:["WorkerAccepted"],
+        next:["WorkerAccepted","Created"],
         actor:["worker","admin","operator"]
     },
     WorkerAccepted:{

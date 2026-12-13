@@ -7,7 +7,7 @@ const {signup , login,forgotPassword:forgotPass,newpassword:password ,otp} = req
 const validate  = require("../../utils/validate");
 
 const {Login ,Signup,forgotPassword,verifyResetOtp,newPassword,
-    workerOnline,workerHeartbeat,workerOffline,getOnlineWorkers
+    workerOnline,workerHeartbeat,workerOffline,getOnlineWorkers,refreshTokenController,Logout
 }= require("./Auth.Contoller");
 
 const idempotancyMiddleware = require("../../infrastructure/idempotency/idempotancy.middleware");
@@ -17,6 +17,8 @@ authentication.post("/signup",validate(signup),Signup)
 
 authentication.post("/login",validate(login),Login)
 
+authentication.post("/refresh", refreshTokenController );
+authentication.post("/logout", Logout);
 authentication.post("/forget-password",validate(forgotPass),forgotPassword)
 
 authentication.post("/verify-reset-otp",validate(otp),verifyResetOtp)

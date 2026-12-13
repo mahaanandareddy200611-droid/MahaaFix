@@ -1,10 +1,8 @@
-import { useNavigate } from "react-router-dom";
+import { useRef, useState } from "react";
 
 import {
     createWorkRecord,
 } from "../services/workrecord.service";
-
-import { useRef, useState } from "react";
 import { uploadMedia } from "../services/media.service";
 import WorkRecordMediaPicker from "../components/forms/WorkRecordMediaPicker";
 
@@ -23,18 +21,16 @@ const initialFormData = {
 };
 
 function CreateWorkRecord() {
-    const navigate = useNavigate();
-
     const [formData, setFormData] = useState(initialFormData);
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [errorMessage, setErrorMessage] = useState("");
     const [successMessage, setSuccessMessage] = useState("");
     const [mediaFiles, setMediaFiles] = useState([]);
 
-const uploadedMedia = useRef(new WeakMap());
-const uploadKeys = useRef(new WeakMap());
-const uncertainUploads = useRef(new WeakSet());
-const createRequest = useRef(null);
+    const uploadedMedia = useRef(new WeakMap());
+    const uploadKeys = useRef(new WeakMap());
+    const uncertainUploads = useRef(new WeakSet());
+    const createRequest = useRef(null);
 
     function handleChange(event) {
         const { name, value } = event.target;
@@ -55,58 +51,52 @@ const createRequest = useRef(null);
             return;
         }
 
-        const token = localStorage.getItem("token");
-
-        if (!token) {
-            navigate("/login");
-            return;
-        }
         const mediaIds = [];
 
-for (const file of mediaFiles) {
-    if (uncertainUploads.current.has(file)) {
-        throw new Error(
-            "A previous upload's result is unknown. " +
-            "Remove that file before submitting again."
-        );
-    }
-
-    let mediaId = uploadedMedia.current.get(file);
-
-    if (!mediaId) {
-        let uploadKey = uploadKeys.current.get(file);
-
-        if (!uploadKey) {
-            uploadKey = crypto.randomUUID();
-            uploadKeys.current.set(file, uploadKey);
-        }
-
-        let response;
-
-        try {
-            response = await uploadMedia(file, uploadKey);
-        } catch (error) {
-            if (error.request && !error.response) {
-                uncertainUploads.current.add(file);
+        for (const file of mediaFiles) {
+            if (uncertainUploads.current.has(file)) {
+                throw new Error(
+                    "A previous upload's result is unknown. " +
+                    "Remove that file before submitting again."
+                );
             }
 
-            throw error;
+            let mediaId = uploadedMedia.current.get(file);
+
+            if (!mediaId) {
+                let uploadKey = uploadKeys.current.get(file);
+
+                if (!uploadKey) {
+                    uploadKey = crypto.randomUUID();
+                    uploadKeys.current.set(file, uploadKey);
+                }
+
+                let response;
+
+                try {
+                    response = await uploadMedia(file, uploadKey);
+                } catch (error) {
+                    if (error.request && !error.response) {
+                        uncertainUploads.current.add(file);
+                    }
+
+                    throw error;
+                }
+
+                const media = response.data?.data;
+
+                if (!media?._id) {
+                    throw new Error(
+                        "The Media API returned no Media ID."
+                    );
+                }
+
+                mediaId = String(media._id);
+                uploadedMedia.current.set(file, mediaId);
+            }
+
+            mediaIds.push(mediaId);
         }
-
-        const media = response.data?.data;
-
-        if (!media?._id) {
-            throw new Error(
-                "The Media API returned no Media ID."
-            );
-        }
-
-        mediaId = String(media._id);
-        uploadedMedia.current.set(file, mediaId);
-    }
-
-    mediaIds.push(mediaId);
-}
 
         const payload = {
             ...formData,
@@ -142,25 +132,24 @@ for (const file of mediaFiles) {
         setIsSubmitting(true);
         setErrorMessage("");
         setSuccessMessage("");
-        
 
         try {
             const payloadSignature = JSON.stringify(payload);
 
             if (
                 !createRequest.current ||
-                    createRequest.current.signature !== payloadSignature
+                createRequest.current.signature !== payloadSignature
             ) {
                 createRequest.current = {
-                signature: payloadSignature,
-                key: crypto.randomUUID(),
-            };
-        }
+                    signature: payloadSignature,
+                    key: crypto.randomUUID(),
+                };
+            }
 
-        const response = await createWorkRecord(
-            payload,
-            createRequest.current.key
-        );
+            const response = await createWorkRecord(
+                payload,
+                createRequest.current.key
+            );
 
             setSuccessMessage(
                 response.data?.message ||
@@ -229,9 +218,7 @@ for (const file of mediaFiles) {
                     onSubmit={handleSubmit}
                 >
                     <div className="form-field">
-                        <label htmlFor="title">
-                            Work title
-                        </label>
+                        <label htmlFor="title">Work title</label>
 
                         <input
                             id="title"
@@ -246,9 +233,7 @@ for (const file of mediaFiles) {
                     </div>
 
                     <div className="form-field">
-                        <label htmlFor="type">
-                            Work type
-                        </label>
+                        <label htmlFor="type">Work type</label>
 
                         <select
                             id="type"
@@ -264,9 +249,7 @@ for (const file of mediaFiles) {
                             <option value="installation">
                                 Installation
                             </option>
-                            <option value="repair">
-                                Repair
-                            </option>
+                            <option value="repair">Repair</option>
                             <option value="maintenance">
                                 Maintenance
                             </option>
@@ -276,16 +259,12 @@ for (const file of mediaFiles) {
                             <option value="inspection">
                                 Inspection
                             </option>
-                            <option value="service">
-                                Service
-                            </option>
+                            <option value="service">Service</option>
                         </select>
                     </div>
 
                     <div className="form-field">
-                        <label htmlFor="category">
-                            Category
-                        </label>
+                        <label htmlFor="category">Category</label>
 
                         <input
                             id="category"
@@ -314,9 +293,7 @@ for (const file of mediaFiles) {
 
                             <span>
                                 <strong>One-time work</strong>
-                                <small>
-                                    A single project or task
-                                </small>
+                                <small>A single project or task</small>
                             </span>
                         </label>
 
@@ -333,9 +310,7 @@ for (const file of mediaFiles) {
 
                             <span>
                                 <strong>Contract</strong>
-                                <small>
-                                    Ongoing or fixed-term work
-                                </small>
+                                <small>Ongoing or fixed-term work</small>
                             </span>
                         </label>
                     </fieldset>
@@ -352,19 +327,13 @@ for (const file of mediaFiles) {
                             onChange={handleChange}
                             required
                         >
-                            <option value="public">
-                                Public
-                            </option>
-                            <option value="private">
-                                Private
-                            </option>
+                            <option value="public">Public</option>
+                            <option value="private">Private</option>
                         </select>
                     </div>
 
                     <div className="form-field">
-                        <label htmlFor="amount">
-                            Amount (₹)
-                        </label>
+                        <label htmlFor="amount">Amount (₹)</label>
 
                         <input
                             id="amount"
@@ -397,9 +366,7 @@ for (const file of mediaFiles) {
                     </div>
 
                     <div className="form-field">
-                        <label htmlFor="city">
-                            City
-                        </label>
+                        <label htmlFor="city">City</label>
 
                         <input
                             id="city"
@@ -434,13 +401,14 @@ for (const file of mediaFiles) {
                             {" "}characters · Minimum 25
                         </small>
                     </div>
+
                     <div className="form-field form-field--full">
-    <WorkRecordMediaPicker
-        files={mediaFiles}
-        onChange={setMediaFiles}
-        disabled={isSubmitting}
-    />
-</div>
+                        <WorkRecordMediaPicker
+                            files={mediaFiles}
+                            onChange={setMediaFiles}
+                            disabled={isSubmitting}
+                        />
+                    </div>
 
                     <div className="form-actions">
                         <button

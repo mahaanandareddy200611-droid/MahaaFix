@@ -195,23 +195,23 @@ exports.Rejected = asyncHandler(async (req, res) => {
 // --------------------------------------------------------------------------------------------------------------------------------------------
 
 
-exports.updateStatus = asyncHandler(async (req, res) => {
+
+
+exports.resumeAfterRework = asyncHandler(async (req, res) => {
 
     const job = await jobservice.updateStatus(
         req.job,
         req.user,
-        req.body.newStatus
+        "InProgress"
     );
 
+    return res.status(200).json({
+        success: true,
+        message: "Job resumed successfully",
+        data: job
+    });
 
-        return res.status(200).json({
-            success: true,
-            message:"Job status updated successfully",
-            data: job
-        });
-
-    } )
-
+});
 
 exports.reachedLocation = asyncHandler(async(req,res)=>{
     const job = await jobservice.updateStatus( // same update of status but with this click

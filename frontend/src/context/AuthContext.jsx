@@ -1,15 +1,17 @@
-
 import {
-    createContext,
     useCallback,
-    useContext,
     useEffect,
     useMemo,
     useRef,
     useState,
 } from "react";
+import AuthContext from "./authContext.js";
 
-import { getCurrentUser } from "../services/user.service";
+import { refreshAccessToken } from "../api/api";
+import {
+    setAccessToken,
+    clearAccessToken,
+} from "../auth/accessTokenStore";
 
 import {
     goWorkerOnline,
@@ -17,239 +19,209 @@ import {
     sendWorkerHeartbeat,
 } from "../services/workerPresence.service";
 
-const AuthContext = createContext(null);
-
-function readStoredToken() {
-    try {
-        return localStorage.getItem("token");
-    } catch {
-        return null;
-    }
-}
-
-function readStoredUser() {
-    try {
-        const value = localStorage.getItem("user");
-        return value ? JSON.parse(value) : null;
-    } catch {
-        return null;
-    }
-}
-
-function clearStoredSession() {
-    try {
-        localStorage.removeItem("token");
-        localStorage.removeItem("user");
-    } catch {
-        // Storage might be unavailable.
-    }
-}
+import {
+    Logout as logoutFromServer,
+} from "../services/auth.service";
 
 function isWorker(user) {
     return String(user?.role || "").toLowerCase() === "worker";
 }
 
-function initialPresenceStatus() {
-    const user = readStoredUser();
-
-    return isWorker(user) && user?.isOnline === true
-        ? "online"
-        : "offline";
+function presenceForUser(user) {
+    return (
+        isWorker(user) && user?.isOnline === true
+    ) ? "online" : "offline";
 }
 
 export function AuthProvider({ children }) {
     const sessionVersion = useRef(0);
+
     const heartbeatEnabled = useRef(false);
     const heartbeatInFlight = useRef(null);
 
-    const [token, setToken] = useState(readStoredToken);
-    const [user, setUser] = useState(readStoredUser);
+    // The access token is kept in memory, not localStorage.
+    const [token, setToken] = useState(null);
 
-    const [status, setStatus] = useState(() =>
-        readStoredToken() ? "loading" : "anonymous"
-    );
+    // The refresh-cookie request restores the session after a page reload.
+    const [user, setUser] = useState(null);
+
+    // Start in loading state while the initial refresh request is in progress.
+    const [status, setStatus] = useState("loading");
 
     const [
         workerPresenceStatus,
         setWorkerPresenceStatus,
-    ] = useState(initialPresenceStatus);
+    ] = useState("offline");
 
-    const [lastHeartbeatAt, setLastHeartbeatAt] = useState(
-        () => readStoredUser()?.lastHeartbeat || null
-    );
+    const [lastHeartbeatAt, setLastHeartbeatAt] = useState(null);
 
     const [authError, setAuthError] = useState("");
     const [presenceError, setPresenceError] = useState("");
 
-    const login = useCallback(({ token: nextToken, user: nextUser }) => {
-        if (
-            typeof nextToken !== "string" ||
-            !nextToken ||
-            !nextUser ||
-            typeof nextUser !== "object"
-        ) {
-            throw new Error("The login response is incomplete.");
-        }
+    const applySession = useCallback(
+        (accessToken, nextUser) => {
+            if (
+                typeof accessToken !== "string" ||
+                !accessToken ||
+                !nextUser ||
+                typeof nextUser !== "object"
+            ) {
+                throw new Error(
+                    "The authentication response is incomplete."
+                );
+            }
 
-        try {
-            localStorage.setItem("token", nextToken);
-            localStorage.setItem("user", JSON.stringify(nextUser));
-        } catch {
-            clearStoredSession();
+            // Update the shared in-memory token store and React state.
+            setAccessToken(accessToken);
 
-            throw new Error(
-                "Unable to save your session in this browser."
-            );
-        }
+            setToken(accessToken);
+            setUser(nextUser);
+            setStatus("authenticated");
 
+            setAuthError("");
+            setPresenceError("");
+
+            setWorkerPresenceStatus(presenceForUser(nextUser));
+            setLastHeartbeatAt(nextUser.lastHeartbeat || null);
+        },
+        []
+    );
+
+    const login = useCallback(
+        ({ accessToken, token: legacyToken, user }) => {
+            const actualAccessToken = accessToken || legacyToken;
+
+            sessionVersion.current += 1;
+
+            applySession(actualAccessToken, user);
+        },
+        [applySession]
+    );
+
+    const clearLocalSession = useCallback(() => {
         sessionVersion.current += 1;
 
-        setToken(nextToken);
-        setUser(nextUser);
-        setStatus("authenticated");
-        setAuthError("");
-        setPresenceError("");
-
-        setWorkerPresenceStatus(
-            isWorker(nextUser) && nextUser.isOnline === true
-                ? "online"
-                : "offline"
-        );
-
-        setLastHeartbeatAt(nextUser.lastHeartbeat || null);
-    }, []);
-
-    
-const refreshSession = useCallback(async () => {
-    const storedToken = readStoredToken();
-
-    if (!storedToken) {
-        sessionVersion.current += 1;
-        clearStoredSession();
+        clearAccessToken();
 
         setToken(null);
         setUser(null);
         setStatus("anonymous");
+
         setWorkerPresenceStatus("offline");
         setLastHeartbeatAt(null);
+
         setAuthError("");
         setPresenceError("");
-        return;
-    }
+    }, []);
 
-    const versionAtStart = sessionVersion.current;
+    const refreshSession = useCallback(async () => {
+        const versionAtStart = sessionVersion.current;
 
-    setToken(storedToken);
-    setStatus("loading");
-    setAuthError("");
+        // Do not update React state before the refresh request resolves.
+        // The initial render already starts in the "loading" state.
+        try {
+            const result = await refreshAccessToken();
 
-    try {
-        const response = await getCurrentUser();
+            if (versionAtStart !== sessionVersion.current) {
+                return;
+            }
 
-        if (versionAtStart !== sessionVersion.current) {
-            return;
+            applySession(result.accessToken, result.user);
+        } catch (error) {
+            if (versionAtStart !== sessionVersion.current) {
+                return;
+            }
+
+            const code = error.response?.status;
+
+            if (code === 401 || code === 409) {
+                clearLocalSession();
+                return;
+            }
+
+            // A temporary backend/network failure is not proof that
+            // the user's session is invalid.
+            setStatus((current) =>
+                current === "authenticated" ? current : "unavailable"
+            );
+
+            setAuthError(
+                "We couldn't verify your session because the authentication service is unavailable. Please retry."
+            );
         }
+    }, [applySession, clearLocalSession]);
 
-        const profile = response.data?.data;
+    // Keep React state synchronized when an Axios interceptor
+    // refreshes the token outside the AuthContext.
+    useEffect(() => {
+        const handleAccessTokenUpdated = (event) => {
+            const nextToken = event.detail?.accessToken;
 
-        if (!profile || typeof profile !== "object") {
-            throw new Error("Invalid profile response.");
-        }
-
-        const previousUser = readStoredUser() || {};
-        const nextUser = {
-            ...previousUser,
-            ...profile,
+            if (typeof nextToken === "string") {
+                setToken(nextToken);
+            }
         };
 
-        try {
-            localStorage.setItem("user", JSON.stringify(nextUser));
-        } catch {
-            // Continue using the in-memory user.
-        }
+        const handleAuthenticationExpired = () => {
+            clearLocalSession();
+        };
 
-        setToken(storedToken);
-        setUser(nextUser);
-        setStatus("authenticated");
-
-        const online =
-            String(nextUser.role || "").toLowerCase() === "worker" &&
-            nextUser.isOnline === true;
-
-        setWorkerPresenceStatus(online ? "online" : "offline");
-        setLastHeartbeatAt(nextUser.lastHeartbeat || null);
-        setPresenceError("");
-    } catch (error) {
-        if (versionAtStart !== sessionVersion.current) {
-            return;
-        }
-
-        if (error.response?.status === 401) {
-            sessionVersion.current += 1;
-            clearStoredSession();
-
-            setToken(null);
-            setUser(null);
-            setStatus("anonymous");
-            setWorkerPresenceStatus("offline");
-            setLastHeartbeatAt(null);
-            setAuthError("");
-            setPresenceError("");
-            return;
-        }
-
-        setStatus("unavailable");
-        setAuthError(
-            "We couldn't verify your session. Check your connection and retry."
+        window.addEventListener(
+            "mahaafix:access-token-updated",
+            handleAccessTokenUpdated
         );
-    }
-}, []);
+
+        window.addEventListener(
+            "mahaafix:auth-expired",
+            handleAuthenticationExpired
+        );
+
+        return () => {
+            window.removeEventListener(
+                "mahaafix:access-token-updated",
+                handleAccessTokenUpdated
+            );
+
+            window.removeEventListener(
+                "mahaafix:auth-expired",
+                handleAuthenticationExpired
+            );
+        };
+    }, [clearLocalSession]);
+
     const goOnline = useCallback(async () => {
         if (!isWorker(user)) {
             throw new Error("Only workers can change presence.");
         }
 
         heartbeatEnabled.current = false;
+
         setWorkerPresenceStatus("starting");
         setPresenceError("");
 
         try {
-            const response = await goWorkerOnline(
-                crypto.randomUUID()
-            );
+            const response = await goWorkerOnline(crypto.randomUUID());
 
             const timestamp =
-                response.data?.lastHeartbeat ||
-                new Date().toISOString();
+                response.data?.lastHeartbeat || new Date().toISOString();
 
             setUser((current) => {
                 if (!current) return current;
 
-                const updated = {
+                return {
                     ...current,
                     isOnline: true,
                     lastHeartbeat: timestamp,
                 };
-
-                try {
-                    localStorage.setItem(
-                        "user",
-                        JSON.stringify(updated)
-                    );
-                } catch {
-                    // Keep in-memory state.
-                }
-
-                return updated;
             });
 
             setLastHeartbeatAt(timestamp);
             setWorkerPresenceStatus("online");
         } catch (error) {
-            // We don't know whether the server committed the change.
             setWorkerPresenceStatus("unknown");
+
             setPresenceError(
-                "The online result is uncertain. Refresh your presence status before trying again."
+                "The online result is uncertain. Check your presence before retrying."
             );
 
             throw error;
@@ -261,8 +233,8 @@ const refreshSession = useCallback(async () => {
             throw new Error("Only workers can change presence.");
         }
 
-        // Stop scheduling heartbeats before requesting offline.
         heartbeatEnabled.current = false;
+
         setWorkerPresenceStatus("stopping");
         setPresenceError("");
 
@@ -278,29 +250,19 @@ const refreshSession = useCallback(async () => {
             setUser((current) => {
                 if (!current) return current;
 
-                const updated = {
+                return {
                     ...current,
                     isOnline: false,
                     lastSeen: timestamp,
                 };
-
-                try {
-                    localStorage.setItem(
-                        "user",
-                        JSON.stringify(updated)
-                    );
-                } catch {
-                    // Keep in-memory state.
-                }
-
-                return updated;
             });
 
             setWorkerPresenceStatus("offline");
         } catch (error) {
             setWorkerPresenceStatus("unknown");
+
             setPresenceError(
-                "The offline result is uncertain. Refresh your presence status before trying again."
+                "The offline result is uncertain. Please check again."
             );
 
             throw error;
@@ -308,44 +270,44 @@ const refreshSession = useCallback(async () => {
     }, [user]);
 
     const logout = useCallback(async () => {
-        const shouldSetOffline =
-            isWorker(user) &&
-            workerPresenceStatus === "online";
-
         heartbeatEnabled.current = false;
 
-        if (shouldSetOffline) {
-            setWorkerPresenceStatus("stopping");
-
-            try {
-                if (heartbeatInFlight.current) {
-                    await heartbeatInFlight.current;
-                }
-
-                await goWorkerOffline(crypto.randomUUID());
-            } catch {
-                // Logout must still work if the server is unreachable.
-            }
-        }
-
+        // Invalidate the local access token immediately.
         sessionVersion.current += 1;
-        clearStoredSession();
+
+        clearAccessToken();
 
         setToken(null);
         setUser(null);
         setStatus("anonymous");
+
         setWorkerPresenceStatus("offline");
         setLastHeartbeatAt(null);
+
         setAuthError("");
         setPresenceError("");
-    }, [user, workerPresenceStatus]);
 
-    // Heartbeats persist across navigation because AuthProvider is
-    // mounted above the application's route components.
+        try {
+            // This endpoint revokes the server session
+            // and clears the HttpOnly cookie.
+            await logoutFromServer();
+        } catch {
+            // Local logout succeeded, but remote revocation
+            // has not been confirmed.
+            setAuthError(
+                "You have been signed out in this tab, but the server could not confirm session revocation. Reconnect and sign out again."
+            );
+        }
+    }, []);
+
+    // Determine worker status before configuring the heartbeat effect.
+    const isCurrentUserWorker = isWorker(user);
+
+    // Worker heartbeat lifecycle remains in the AuthProvider.
     useEffect(() => {
         if (
             status !== "authenticated" ||
-            !isWorker(user) ||
+            !isCurrentUserWorker ||
             workerPresenceStatus !== "online"
         ) {
             heartbeatEnabled.current = false;
@@ -372,27 +334,14 @@ const refreshSession = useCallback(async () => {
                     setUser((current) => {
                         if (!current) return current;
 
-                        const updated = {
+                        return {
                             ...current,
                             isOnline: true,
                             lastHeartbeat: timestamp,
                         };
-
-                        try {
-                            localStorage.setItem(
-                                "user",
-                                JSON.stringify(updated)
-                            );
-                        } catch {
-                            // Keep in-memory state.
-                        }
-
-                        return updated;
                     });
                 })
                 .catch(() => {
-                    // A missed heartbeat should be visible, not silently
-                    // treated as a confirmed offline state.
                     setPresenceError(
                         "The last heartbeat failed. MahaaFix will try again."
                     );
@@ -408,7 +357,11 @@ const refreshSession = useCallback(async () => {
             heartbeatEnabled.current = false;
             clearInterval(interval);
         };
-    }, [status, user?.role, workerPresenceStatus]);
+    }, [
+        status,
+        isCurrentUserWorker,
+        workerPresenceStatus,
+    ]);
 
     const value = useMemo(
         () => ({
@@ -416,6 +369,7 @@ const refreshSession = useCallback(async () => {
             user,
             status,
             authError,
+
             isAuthenticated: status === "authenticated",
 
             login,
@@ -425,6 +379,7 @@ const refreshSession = useCallback(async () => {
             workerPresenceStatus,
             lastHeartbeatAt,
             presenceError,
+
             goOnline,
             goOffline,
         }),
@@ -444,25 +399,58 @@ const refreshSession = useCallback(async () => {
         ]
     );
 
+    // Restore the session using the HttpOnly refresh cookie.
+    // The initial state is already "loading"; React state is updated
+    // only after the refresh promise resolves or rejects.
     useEffect(() => {
-        void refreshSession();
-    }, [refreshSession]);
+        let active = true;
+        const versionAtStart = sessionVersion.current;
+
+        refreshAccessToken()
+            .then((result) => {
+                if (
+                    !active ||
+                    versionAtStart !== sessionVersion.current
+                ) {
+                    return;
+                }
+
+                applySession(result.accessToken, result.user);
+            })
+            .catch((error) => {
+                if (
+                    !active ||
+                    versionAtStart !== sessionVersion.current
+                ) {
+                    return;
+                }
+
+                const code = error.response?.status;
+
+                if (code === 401 || code === 409) {
+                    clearLocalSession();
+                    return;
+                }
+
+                // A temporary backend/network failure is not proof that
+                // the user's session is invalid.
+                setStatus((current) =>
+                    current === "authenticated" ? current : "unavailable"
+                );
+
+                setAuthError(
+                    "We couldn't verify your session because the authentication service is unavailable. Please retry."
+                );
+            });
+
+        return () => {
+            active = false;
+        };
+    }, [applySession, clearLocalSession]);
 
     return (
         <AuthContext.Provider value={value}>
             {children}
         </AuthContext.Provider>
     );
-}
-
-export function useAuth() {
-    const context = useContext(AuthContext);
-
-    if (context === null) {
-        throw new Error(
-            "useAuth must be used inside AuthProvider."
-        );
-    }
-
-    return context;
 }

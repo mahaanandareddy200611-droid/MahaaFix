@@ -1,46 +1,44 @@
 const AppError = require("../utils/AppError");
 const asyncHandler = require("./asyncHandler");
 
-module.exports = asyncHandler(async(req,res,next)=>{
+module.exports = asyncHandler(async (req, res, next) => {
 
     const job = req.job;
+    const user = req.user;
 
-    const isAdmin =
-        req.user.role === "admin" ||
-        req.user.role === "operator";
+    const userId = user?.id?.toString();
 
-    if(!isAdmin){
-
-        if(req.user.role === "worker"){
-
-            if(
-                !job.worker?.workerid ||
-                job.worker.workerid.toString()
-                !==
-                req.user.id
-            ){
-                throw new AppError(
-                    "This job is not assigned to you",
-                    403
-                );
-            }
-        }
-
-        if(req.user.role === "customer"){
-
-            if(
-                job.customer.userid.toString()
-                !==
-                req.user.id
-            ){
-                throw new AppError(
-                    "You are not the owner of this job",
-                    403
-                );
-            }
-        }
+    if (!job || !user || !userId) {
+        throw new AppError("Not authorized", 403);
     }
 
-    next();
+    if (user.role === "admin" || user.role === "operator") {
+        return next();
+    }
 
+    if (user.role === "worker") {
+
+        if (job.worker?.workerid?.toString() !== userId) {
+            throw new AppError(
+                "This job is not assigned to you",
+                403
+            );
+        }
+
+        return next();
+    }
+
+    if (user.role === "customer") {
+
+        if (job.customer?.userid?.toString() !== userId) {
+            throw new AppError(
+                "You are not the owner of this job",
+                403
+            );
+        }
+
+        return next();
+    }
+
+    throw new AppError("Not authorized", 403);
 });

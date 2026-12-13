@@ -1,13 +1,9 @@
-
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { getOnlineWorkers } from "../services/user.service";
 
-import { useAuth } from "../context/AuthContext";
-import {
-    getAvailableJobs,
-    assignJob,
-} from "../services/job.service";
+import { useAuth } from "../context/authContext";
+import { getOnlineWorkers } from "../services/user.service";
+import { getAvailableJobs, assignJob } from "../services/job.service";
 
 import "../css/Operations.css";
 
@@ -16,6 +12,7 @@ function Operations() {
     const role = String(user?.role || "").toLowerCase();
     const canAssign = role === "admin";
 
+    // Job list state.
     const [jobs, setJobs] = useState([]);
     const [workerIds, setWorkerIds] = useState({});
     const [filters, setFilters] = useState({
@@ -30,16 +27,19 @@ function Operations() {
     const [notice, setNotice] = useState("");
     const [reloadVersion, setReloadVersion] = useState(0);
 
+    // Online-worker state.
     const [onlineWorkers, setOnlineWorkers] = useState([]);
     const [workersLoading, setWorkersLoading] = useState(false);
+    const [workersLoaded, setWorkersLoaded] = useState(false);
     const [workersError, setWorkersError] = useState("");
     const [workersRefreshVersion, setWorkersRefreshVersion] = useState(0);
 
-    const loadJobs = useCallback(async (signal) => {
-        setLoading(true);
-        setErrorMessage("");
+    const onlineWorkersLoading =
+        workersLoading || (canAssign && !workersLoaded);
 
-        try {
+    // Fetch jobs without updating React state.
+    const fetchJobs = useCallback(
+        async (signal) => {
             const params = {
                 ...filters,
                 page,
@@ -51,10 +51,7 @@ function Operations() {
                 }
             });
 
-            const response = await getAvailableJobs(params, {
-                signal,
-            });
-
+            const response = await getAvailableJobs(params, { signal });
             const result = response.data?.data;
 
             if (!Array.isArray(result)) {
@@ -63,15 +60,20 @@ function Operations() {
                 );
             }
 
-            setJobs(result);
-        } catch (error) {
-            if (
-                signal?.aborted ||
-                error.code === "ERR_CANCELED"
-            ) {
-                return;
-            }
+            return result;
+        },
+        [filters, page]
+    );
 
+    // Load jobs and update component state.
+    // This function is used by event handlers, not directly by the effect.
+    const loadJobs = useCallback(async () => {
+        try {
+            const result = await fetchJobs();
+
+            setJobs(result);
+            setErrorMessage("");
+        } catch (error) {
             setErrorMessage(
                 error.response?.data?.message ||
                     (error.response
@@ -79,25 +81,56 @@ function Operations() {
                         : "Could not reach the MahaaFix server.")
             );
         } finally {
-            if (!signal?.aborted) {
-                setLoading(false);
-            }
+            setLoading(false);
         }
-    }, [filters, page]);
+    }, [fetchJobs]);
 
+    // Load jobs on the initial render and whenever filters or page change.
+    // The request is cancelled when the effect is cleaned up.
     useEffect(() => {
         const controller = new AbortController();
+        let active = true;
 
-        void loadJobs(controller.signal);
+        fetchJobs(controller.signal)
+            .then((result) => {
+                if (!active || controller.signal.aborted) {
+                    return;
+                }
 
-        return () => controller.abort();
-    }, [loadJobs, reloadVersion]);
+                setJobs(result);
+                setErrorMessage("");
+            })
+            .catch((error) => {
+                if (
+                    !active ||
+                    controller.signal.aborted ||
+                    error.code === "ERR_CANCELED"
+                ) {
+                    return;
+                }
 
+                setErrorMessage(
+                    error.response?.data?.message ||
+                        (error.response
+                            ? `Unable to load jobs (${error.response.status}).`
+                            : "Could not reach the MahaaFix server.")
+                );
+            })
+            .finally(() => {
+                if (active && !controller.signal.aborted) {
+                    setLoading(false);
+                }
+            });
+
+        return () => {
+            active = false;
+            controller.abort();
+        };
+    }, [fetchJobs, reloadVersion]);
+
+    // Fetch online workers for administrators and refresh the list every 30 seconds.
     useEffect(() => {
         if (!canAssign) {
-            setOnlineWorkers([]);
-            setWorkersError("");
-            setWorkersLoading(false);
             return undefined;
         }
 
@@ -106,16 +139,16 @@ function Operations() {
         const controller = new AbortController();
 
         async function refreshWorkers() {
-            if (requestInFlight) return;
+            if (requestInFlight) {
+                return;
+            }
 
             requestInFlight = true;
-            setWorkersLoading(true);
 
             try {
                 const response = await getOnlineWorkers({
                     signal: controller.signal,
                 });
-
                 const result = response.data?.data;
 
                 if (!Array.isArray(result)) {
@@ -137,28 +170,29 @@ function Operations() {
                     return;
                 }
 
-                // Do not leave previously listed workers selectable after a failed refresh.
                 setOnlineWorkers([]);
                 setWorkersError(
                     error.response?.status === 403
                         ? "Your account isn't authorized to view online workers. Check the admin role and ADMIN_EMAIL allowlist."
                         : error.response?.data?.message ||
-                            "Unable to load online workers."
+                          "Unable to load online workers."
                 );
             } finally {
                 requestInFlight = false;
 
                 if (active) {
                     setWorkersLoading(false);
+                    setWorkersLoaded(true);
                 }
             }
         }
 
         void refreshWorkers();
 
-        const interval = setInterval(() => {
-            void refreshWorkers();
-        }, 30_000);
+        const interval = setInterval(
+            () => void refreshWorkers(),
+            30_000
+        );
 
         return () => {
             active = false;
@@ -167,6 +201,7 @@ function Operations() {
         };
     }, [canAssign, workersRefreshVersion]);
 
+    // Update the selected job filters.
     function handleFilterChange(event) {
         const { name, value } = event.target;
 
@@ -176,14 +211,23 @@ function Operations() {
         }));
 
         setPage(0);
+        setLoading(true);
+        setErrorMessage("");
     }
 
+    // Trigger a fresh online-worker request.
+    function handleWorkerRefresh() {
+        setWorkersLoading(true);
+        setWorkersError("");
+        setWorkersRefreshVersion((value) => value + 1);
+    }
+
+    // Assign a job to a worker selected from the current online-worker list.
     async function handleAssign(event, job) {
         event.preventDefault();
 
         const id = String(job._id || job.id || "");
         const workerId = (workerIds[id] || "").trim();
-
         const selectedWorker = onlineWorkers.find(
             (worker) => String(worker._id) === workerId
         );
@@ -204,17 +248,14 @@ function Operations() {
         setNotice("");
 
         try {
-            await assignJob(
-                id,
-                workerId,
-                crypto.randomUUID()
-            );
+            await assignJob(id, workerId, crypto.randomUUID());
 
-            setNotice(
-                `Job "${job.title}" was assigned successfully.`
-            );
+            setNotice(`Job "${job.title}" was assigned successfully.`);
 
-            // Assigned jobs disappear from the available list. Refresh both lists.
+            // Refresh the jobs list and online-worker list after assignment.
+            setLoading(true);
+            setErrorMessage("");
+
             await loadJobs();
             setWorkersRefreshVersion((value) => value + 1);
         } catch (error) {
@@ -234,12 +275,14 @@ function Operations() {
                         "The worker may be offline or the job may already have been assigned. Refresh the list."
                 );
 
+                setLoading(true);
                 await loadJobs();
             } else if (error.request && !error.response) {
                 setErrorMessage(
                     "No response was received. The assignment may have succeeded. Refresh the list and inspect the job before trying again."
                 );
 
+                setLoading(true);
                 await loadJobs();
             } else {
                 setErrorMessage(
@@ -255,34 +298,29 @@ function Operations() {
     return (
         <main className="operations-page">
             <div className="operations-container">
+                {/* Page heading */}
                 <header className="operations-header">
                     <div>
-                        <Link
-                            to="/dashboard"
-                            className="operations-brand"
-                        >
+                        <Link to="/dashboard" className="operations-brand">
                             MAHAAFIX / OPERATIONS
                         </Link>
 
                         <h1>Job assignment</h1>
 
                         <p>
-                            Review newly created jobs and manage
-                            assignment operations.
+                            Review newly created jobs and manage assignment
+                            operations.
                         </p>
                     </div>
 
-                    <span className="operations-role">
-                        {role}
-                    </span>
+                    <span className="operations-role">{role}</span>
                 </header>
 
+                {/* Jobs summary */}
                 <section className="operations-summary">
                     <div>
                         <span>Jobs on this page</span>
-                        <strong>
-                            {loading ? "—" : jobs.length}
-                        </strong>
+                        <strong>{loading ? "—" : jobs.length}</strong>
                     </div>
 
                     <div>
@@ -291,30 +329,32 @@ function Operations() {
                     </div>
                 </section>
 
+                {/* Online workers panel: administrators only */}
                 {canAssign && (
                     <section className="operations-workers-panel">
                         <header className="operations-workers-heading">
                             <div>
                                 <h2>Online workers</h2>
                                 <p>
-                                    Only workers with recent heartbeats are listed.
+                                    Only workers with recent heartbeats are
+                                    listed.
                                 </p>
                             </div>
 
                             <button
                                 type="button"
                                 className="operations-secondary"
-                                disabled={workersLoading}
-                                onClick={() =>
-                                    setWorkersRefreshVersion((value) => value + 1)
-                                }
+                                disabled={onlineWorkersLoading}
+                                onClick={handleWorkerRefresh}
                             >
                                 Refresh workers
                             </button>
                         </header>
 
-                        {workersLoading && (
-                            <p role="status">Checking worker availability...</p>
+                        {onlineWorkersLoading && (
+                            <p role="status">
+                                Checking worker availability...
+                            </p>
                         )}
 
                         {workersError && (
@@ -323,7 +363,7 @@ function Operations() {
                             </p>
                         )}
 
-                        {!workersLoading &&
+                        {!onlineWorkersLoading &&
                             !workersError &&
                             onlineWorkers.length === 0 && (
                                 <div className="operations-empty">
@@ -353,11 +393,11 @@ function Operations() {
                                     </div>
 
                                     <small>
-                                        Last heartbeat: {" "}
+                                        Last heartbeat:{" "}
                                         {worker.lastHeartbeat
                                             ? new Date(
-                                                worker.lastHeartbeat
-                                            ).toLocaleTimeString()
+                                                  worker.lastHeartbeat
+                                              ).toLocaleTimeString()
                                             : "Not available"}
                                     </small>
                                 </article>
@@ -366,6 +406,7 @@ function Operations() {
                     </section>
                 )}
 
+                {/* Job filters */}
                 <section className="operations-filters">
                     <h2>Filter available jobs</h2>
 
@@ -393,9 +434,7 @@ function Operations() {
                         </div>
 
                         <div className="operations-field">
-                            <label htmlFor="operations-city">
-                                City
-                            </label>
+                            <label htmlFor="operations-city">City</label>
 
                             <input
                                 id="operations-city"
@@ -411,9 +450,11 @@ function Operations() {
                                 type="button"
                                 className="operations-secondary"
                                 disabled={loading}
-                                onClick={() =>
-                                    setReloadVersion((value) => value + 1)
-                                }
+                                onClick={() => {
+                                    setLoading(true);
+                                    setErrorMessage("");
+                                    setReloadVersion((value) => value + 1);
+                                }}
                             >
                                 Refresh
                             </button>
@@ -421,32 +462,28 @@ function Operations() {
                     </div>
                 </section>
 
+                {/* Page-level notices and errors */}
                 {notice && (
-                    <div
-                        className="operations-notice"
-                        role="status"
-                    >
+                    <div className="operations-notice" role="status">
                         {notice}
                     </div>
                 )}
 
                 {errorMessage && (
-                    <div
-                        className="operations-error"
-                        role="alert"
-                    >
+                    <div className="operations-error" role="alert">
                         {errorMessage}
                     </div>
                 )}
 
                 {!canAssign && (
                     <div className="operations-notice">
-                        Your account can view the available jobs here,
-                        but the current backend only authorizes
-                        assignment through its admin middleware.
+                        Your account can view the available jobs here, but the
+                        current backend only authorizes assignment through its
+                        admin middleware.
                     </div>
                 )}
 
+                {/* Available jobs */}
                 <section
                     className="operations-results"
                     aria-busy={loading}
@@ -454,9 +491,7 @@ function Operations() {
                     <div className="operations-results-heading">
                         <h2>Available jobs</h2>
 
-                        {loading && (
-                            <span role="status">Loading...</span>
-                        )}
+                        {loading && <span role="status">Loading...</span>}
                     </div>
 
                     {!loading && !errorMessage && jobs.length === 0 && (
@@ -488,7 +523,9 @@ function Operations() {
                                             Created
                                         </span>
 
-                                        <h3>{job.title || "Untitled job"}</h3>
+                                        <h3>
+                                            {job.title || "Untitled job"}
+                                        </h3>
 
                                         <p>
                                             {job.category || "Uncategorized"}
@@ -498,7 +535,10 @@ function Operations() {
                                         </p>
 
                                         <p>
-                                            {[job.address?.street, job.address?.city]
+                                            {[
+                                                job.address?.street,
+                                                job.address?.city,
+                                            ]
                                                 .filter(Boolean)
                                                 .join(", ") ||
                                                 "Location unavailable"}
@@ -533,7 +573,7 @@ function Operations() {
                                                 }
                                                 required
                                                 disabled={
-                                                    workersLoading ||
+                                                    onlineWorkersLoading ||
                                                     Boolean(busyJobId) ||
                                                     onlineWorkers.length === 0
                                                 }
@@ -547,13 +587,16 @@ function Operations() {
                                                         key={worker._id}
                                                         value={worker._id}
                                                     >
-                                                        {worker.name} — {worker.mobileNumber} — {worker._id}
+                                                        {worker.name} —{" "}
+                                                        {worker.mobileNumber} —{" "}
+                                                        {worker._id}
                                                     </option>
                                                 ))}
                                             </select>
 
                                             <small>
-                                                The backend checks availability again when you assign.
+                                                The backend checks availability
+                                                again when you assign.
                                             </small>
 
                                             <button
@@ -572,6 +615,7 @@ function Operations() {
                         })}
                     </div>
 
+                    {/* Pagination */}
                     <nav
                         className="operations-pagination"
                         aria-label="Job pages"
@@ -579,11 +623,13 @@ function Operations() {
                         <button
                             className="operations-secondary"
                             disabled={loading || page === 0}
-                            onClick={() =>
+                            onClick={() => {
+                                setLoading(true);
+                                setErrorMessage("");
                                 setPage((current) =>
                                     Math.max(0, current - 1)
-                                )
-                            }
+                                );
+                            }}
                         >
                             Previous
                         </button>
@@ -593,9 +639,11 @@ function Operations() {
                         <button
                             className="operations-secondary"
                             disabled={loading || jobs.length < 20}
-                            onClick={() =>
-                                setPage((current) => current + 1)
-                            }
+                            onClick={() => {
+                                setLoading(true);
+                                setErrorMessage("");
+                                setPage((current) => current + 1);
+                            }}
                         >
                             Next
                         </button>

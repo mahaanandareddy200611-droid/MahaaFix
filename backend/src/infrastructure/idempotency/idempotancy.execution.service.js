@@ -256,7 +256,7 @@ const executeIdempotent = async ({
 
         },
         {
-          new: true,
+          returnDocument: "after",
           runValidators:true,
           session,
         }
