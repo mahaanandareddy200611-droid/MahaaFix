@@ -6,6 +6,19 @@ const Job = require("../../models/job")
 const jobservice = require("./Job.Services")
 const executeIdempotant =  require("../../infrastructure/idempotency/idempotancy.execution.service");
 
+// Send the response returned by the idempotency executor.
+const sendIdempotantResponse = (res, result) => {
+
+    if (result.replayed) {
+        res.set("Idempotency-Replayed", "true");
+    }
+
+    return res
+        .status(result.statusCode)
+        .json(result.body);
+};
+
+
 //---------------------------------------------------------------------------------------------------------------------------------------------
 //        ||||||||||||||||||||||---------------------create jobs------------------------------|||||||||||||||||||||||
 // --------------------------------------------------------------------------------------------------------------------------------------------
@@ -144,52 +157,214 @@ exports.getThisJob = asyncHandler(async (req, res) => {
     });
 });
 
-//---------------------------------------------------------------------------------------------------------------------------------------------
-//        ||||||||||||||||||||||---------------------AssignJob------------------------------|||||||||||||||||||||||
-// --------------------------------------------------------------------------------------------------------------------------------------------
 
-exports.AssignJob=asyncHandler(async(req,res)=>{
+// ============================================================================
+// WORKER EXPRESS INTEREST
+// ============================================================================
 
-        const job = await jobservice.AssignJob(req.job,req.body.workerid,req.user)
+exports.requestJob = asyncHandler(async (req, res) => {
 
-        return res.status(200).json({
-            message:`This job was assigned to ${req.body.workerid} `,
-            success:true,   
-            data:job
-        })
-        
-    } )
+    const result = await executeIdempotant({
 
-//---------------------------------------------------------------------------------------------------------------------------------------------
-//        ||||||||||||||||||||||---------------------Accepted------------------------------|||||||||||||||||||||||
-// --------------------------------------------------------------------------------------------------------------------------------------------
+        idempotancy: req.idempotancy,
 
-exports.Accepted = asyncHandler(async(req,res)=>{
+        operation: async (session) => {
 
-    const job = await jobservice.Accepted(req.job,req.user)
-        
-        return res.status(200).json({
-            success:true,
-            message:"Successfully Accepted the work ",
-            data:job,
-        })
-        
-    } )
+            const request = await jobservice.requestJob(
+                req.job,
+                req.user,
+                req.body?.message,
+                session
+            );
+
+            const body = JSON.parse(JSON.stringify({
+
+                success: true,
+
+                message: "Your interest has been recorded successfully",
+
+                data: request
+            }));
+
+            return {
+                statusCode: 201,
+                body,
+                resourceId: String(request._id)
+            };
+        }
+    });
+
+    return sendIdempotantResponse(res, result);
+
+});
 
 
-exports.Rejected = asyncHandler(async (req, res) => {
-    const job = await jobservice.RejectJob(
-        req.job,
-        req.user
+// ============================================================================
+// WORKER VIEWS OWN INTERESTS
+// ============================================================================
+
+exports.myJobInterests = asyncHandler(async (req, res) => {
+
+    const requests = await jobservice.myJobInterests(
+        req.user,
+        req.query
     );
 
     return res.status(200).json({
+
         success: true,
-        message: "Job rejected successfully",
-        data: job
+
+        message: "Your job interests fetched successfully",
+
+        data: requests
     });
+
 });
 
+
+// ============================================================================
+// ADMIN VIEWS WORKERS INTERESTED IN A JOB
+// ============================================================================
+
+exports.jobInterests = asyncHandler(async (req, res) => {
+
+    const requests = await jobservice.jobInterests(
+        req.job,
+        req.user,
+        req.query
+    );
+
+    return res.status(200).json({
+
+        success: true,
+
+        message: "Interested workers fetched successfully",
+
+        data: requests
+    });
+
+});
+
+//---------------------------------------------------------------------------------------------------------------------------------------------
+//        ||||||||||||||||||||||---------------------AssignJob------------------------------|||||||||||||||||||||||
+// --------------------------------------------------------------------------------------------------------------------------------------------
+// ============================================================================
+// ADMIN ASSIGNS AN INTERESTED WORKER
+// ============================================================================
+
+exports.AssignJob = asyncHandler(async (req, res) => {
+
+    const result = await executeIdempotant({
+
+        idempotancy: req.idempotancy,
+
+        operation: async (session) => {
+
+            const job = await jobservice.AssignJob(
+                req.job,
+                req.body?.workerid,
+                req.user,
+                session
+            );
+
+            const body = JSON.parse(JSON.stringify({
+
+                success: true,
+
+                message: "Job assigned successfully. Awaiting worker response.",
+
+                data: job
+            }));
+
+            return {
+                statusCode: 200,
+                body,
+                resourceId: String(job._id)
+            };
+        }
+    });
+
+    return sendIdempotantResponse(res, result);
+
+});
+//---------------------------------------------------------------------------------------------------------------------------------------------
+// ============================================================================
+// ASSIGNED WORKER ACCEPTS JOB
+// ============================================================================
+
+exports.Accepted = asyncHandler(async (req, res) => {
+
+    const result = await executeIdempotant({
+
+        idempotancy: req.idempotancy,
+
+        operation: async (session) => {
+
+            const job = await jobservice.Accepted(
+                req.job,
+                req.user,
+                session
+            );
+
+            const body = JSON.parse(JSON.stringify({
+
+                success: true,
+
+                message: "Job accepted successfully",
+
+                data: job
+            }));
+
+            return {
+                statusCode: 200,
+                body,
+                resourceId: String(job._id)
+            };
+        }
+    });
+
+    return sendIdempotantResponse(res, result);
+
+});
+
+// ============================================================================
+// ASSIGNED WORKER REJECTS JOB
+// ============================================================================
+
+exports.Rejected = asyncHandler(async (req, res) => {
+
+    const result = await executeIdempotant({
+
+        idempotancy: req.idempotancy,
+
+        operation: async (session) => {
+
+            const job = await jobservice.RejectJob(
+                req.job,
+                req.user,
+                session
+            );
+
+            const body = JSON.parse(JSON.stringify({
+
+                success: true,
+
+                message: "Job rejected successfully. It is available for reassignment.",
+
+                data: job
+            }));
+
+            return {
+                statusCode: 200,
+                body,
+                resourceId: String(job._id)
+            };
+        }
+    });
+
+    return sendIdempotantResponse(res, result);
+
+});
 //---------------------------------------------------------------------------------------------------------------------------------------------
 //        ||||||||||||||||||||||---------------------updateStatus------------------------------|||||||||||||||||||||||
 // --------------------------------------------------------------------------------------------------------------------------------------------

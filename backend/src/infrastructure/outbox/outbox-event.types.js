@@ -10,6 +10,7 @@ const OUTBOX_EVENT_TYPES = Object.freeze([
     "WORK_RECORD_CREATED",
     "REVIEW_CREATED",
     "COMMENT_CREATED",
+    "JOB_WORKER_INTERESTED",
 ]);
 
 const supportedEventTypes = new Set(
