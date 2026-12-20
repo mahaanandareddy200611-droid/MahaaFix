@@ -575,6 +575,14 @@ exports.jobInterests = async (job, user, query = {}) => {
         );
     }
 
+    const requestedPage = Number.parseInt(query.page, 10);
+
+const page =
+    Number.isInteger(requestedPage) && requestedPage >= 0
+        ? requestedPage
+        : 0;
+
+const limit = 20;
     const filter = {
         job: job._id
     };
@@ -598,13 +606,13 @@ exports.jobInterests = async (job, user, query = {}) => {
         filter.status = query.status;
     }
 
-    return WorkerJobRequest.find({
-    job: job._id
-})
+    return WorkerJobRequest.find(filter)
 .populate("worker", "_id name mobileNumber")
 .sort({
-    createdAt: 1
+    createdAt: 1,_id: 1,
 })
+.skip(page * limit)
+.limit(limit)
 .lean();
 };
 

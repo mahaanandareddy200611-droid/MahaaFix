@@ -3,6 +3,7 @@ const Auth = require("../../middleware/Auth")
 const isAdmin = require("../../middleware/isAdmin")
 const isWorker = require("../../middleware/isWorker")
 const isAssignedWorker = require("../../middleware/isAssignedWorker");
+const isAdminOrOperator = require("../../middleware/isOperator")
 const inJobWorkers = require("../../middleware/inJobWorkers")
 const loadJob = require("../../middleware/loadJob")
 const { createJobs,myJobs ,getJobs,getThisJob,requestJob,myJobInterests,jobInterests,AssignJob,Accepted,Rejected,resumeAfterRework,
@@ -26,9 +27,9 @@ jobrouter.post("/create", Auth,validate(createjob),idempotancyMiddleware,createJ
 jobrouter.get("/:id", Auth,loadJob,canViewJob, getThisJob); // to get more details about that respeted job details 
 
 // Admin/operator views interested workers for one job.
-jobrouter.get("/:id/interests",Auth,isAdmin,loadJob,jobInterests);
+jobrouter.get("/:id/interests",Auth,isAdminOrOperator,loadJob,jobInterests);
 
-jobrouter.post("/:id/assign",Auth,loadJob,isAdmin,idempotancyMiddleware,AssignJob) 
+jobrouter.post("/:id/assign",Auth,loadJob,isAdminOrOperator,idempotancyMiddleware,AssignJob) 
 // for Admin to assign jobs by woker userids checks online or not    
 
 

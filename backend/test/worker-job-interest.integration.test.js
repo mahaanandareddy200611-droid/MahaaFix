@@ -1,4 +1,5 @@
 require("dotenv").config();
+const { randomInt } = require("node:crypto");
 
 process.env.JWT_SECRET ||= "mahaafix-worker-interest-test-secret";
 
@@ -52,6 +53,7 @@ let userCounter = 0;
 let keyCounter = 0;
 
 let allowedAdminEmails = [];
+let allowedOperatorEmails = [];
 
 
 // ============================================================================
@@ -66,14 +68,14 @@ function nextKey(prefix = "worker-interest") {
 }
 
 
-function nextMobileNumber() {
+// function nextMobileNumber() {
 
-    userCounter++;
+//     userCounter++;
 
-    return String(
-        9000000000 + (userCounter % 99999999)
-    );
-}
+//     return String(
+//         9000000000 + (userCounter % 99999999)
+//     );
+// }
 
 
 function createToken(user, options = {}) {
@@ -109,7 +111,8 @@ async function createTestUser(
         email,
         online = false,
         heartbeat = null,
-        allowlistedAdmin = true
+        allowlistedAdmin = true,
+        mobileNumber    
     } = {}
 ) {
 
@@ -129,7 +132,8 @@ async function createTestUser(
 
         password: "test-password-hash",
 
-        mobileNumber: nextMobileNumber(),
+        mobileNumber:
+    mobileNumber ?? `9${randomInt(100000000, 1000000000)}`,
 
         role,
 
@@ -147,6 +151,13 @@ async function createTestUser(
         process.env.ADMIN_EMAIL =
             allowedAdminEmails.join(",");
     }
+    if (role === "operator") {
+
+    allowedOperatorEmails.push(user.email);
+
+    process.env.OPERATOR_EMAIL =
+        allowedOperatorEmails.join(",");
+}
 
     return user;
 }
@@ -3108,3 +3119,477 @@ test("malformed JSON request returns HTTP 400", async () => {
         0
     );
 });
+
+
+// ============================================================================
+// TEST 18 — ADMIN INTEREST STATUS FILTERING
+// ============================================================================
+
+test(
+    "administrator can filter job interests by all four statuses",
+    async () => {
+
+        const admin = await createTestUser("admin");
+
+        const job = await createTestJob();
+
+        const anotherJob = await createTestJob();
+
+        const statuses = [
+            "Pending",
+            "Accepted",
+            "Rejected",
+            "Closed"
+        ];
+
+        const fixtures = [];
+
+        // Create one worker for each request status.
+        for (const status of statuses) {
+
+            const worker = await createTestUser("worker");
+
+            fixtures.push({
+                worker,
+                status
+            });
+        }
+
+        // Create an unrelated request for another Job.
+        const unrelatedWorker = await createTestUser("worker");
+
+        const requestDocuments = fixtures.map(
+            ({ worker, status }) => ({
+                job: job._id,
+                worker: worker._id,
+                status,
+                message: `Testing ${status}`
+            })
+        );
+
+        requestDocuments.push({
+            job: anotherJob._id,
+            worker: unrelatedWorker._id,
+            status: "Pending",
+            message: "Unrelated job request"
+        });
+
+        await WorkerJobRequest.create(requestDocuments);
+
+        // First verify that no-status filtering returns all four
+        // requests belonging to this Job only.
+        const allResult = await apiRequest({
+
+            method: "GET",
+
+            path: `/api/v1/jobs/${job._id}/interests`,
+
+            actor: admin
+        });
+
+        assert.equal(
+            allResult.status,
+            200,
+            JSON.stringify(allResult.body)
+        );
+
+        assert.equal(allResult.body.data.length, 4);
+
+        assert.ok(
+            allResult.body.data.every(
+                request =>
+                    String(request.job) === String(job._id)
+            )
+        );
+
+        // Verify every individual status filter.
+        for (const status of statuses) {
+
+            const result = await apiRequest({
+
+                method: "GET",
+
+                path:
+                    `/api/v1/jobs/${job._id}/interests?status=${status}`,
+
+                actor: admin
+            });
+
+            assert.equal(
+                result.status,
+                200,
+                JSON.stringify(result.body)
+            );
+
+            assert.equal(
+                result.body.data.length,
+                1,
+                `Expected exactly one ${status} request`
+            );
+
+            const returnedRequest = result.body.data[0];
+
+            assert.equal(
+                returnedRequest.status,
+                status
+            );
+
+            const expectedWorker = fixtures.find(
+                item => item.status === status
+            ).worker;
+
+            assert.equal(
+                String(returnedRequest.worker._id),
+                String(expectedWorker._id)
+            );
+
+            // Verify populated worker projection.
+            assert.ok(returnedRequest.worker.name);
+
+            assert.ok(returnedRequest.worker.mobileNumber);
+
+            assert.equal(
+                returnedRequest.worker.email,
+                undefined,
+                "Worker email must not be exposed"
+            );
+
+            // Verify the requested Job.
+            assert.equal(
+                String(returnedRequest.job),
+                String(job._id)
+            );
+        }
+    }
+);
+
+
+// ============================================================================
+// TEST 19 — INVALID STATUS FILTER
+// ============================================================================
+
+test(
+    "administrator cannot filter interests using an invalid status",
+    async () => {
+
+        const admin = await createTestUser("admin");
+
+        const worker = await createTestUser("worker");
+
+        const job = await createTestJob();
+
+        await WorkerJobRequest.create({
+
+            job: job._id,
+
+            worker: worker._id,
+
+            status: "Pending",
+
+            message: "Valid request"
+        });
+
+        const result = await apiRequest({
+
+            method: "GET",
+
+            path:
+                `/api/v1/jobs/${job._id}/interests?status=Processing`,
+
+            actor: admin
+        });
+
+        assert.equal(
+            result.status,
+            400,
+            JSON.stringify(result.body)
+        );
+    }
+);
+
+
+// ============================================================================
+// TEST 20 — ADMIN INTEREST PAGINATION
+// ============================================================================
+
+test(
+    "administrator interest listing paginates 25 requests correctly",
+    async () => {
+
+        const admin = await createTestUser("admin");
+
+        const job = await createTestJob();
+
+        // Create 25 distinct workers.
+        const workers = [];
+
+        for (let i = 0; i < 25; i++) {
+
+            const worker = await createTestUser("worker");
+
+            workers.push(worker);
+        }
+
+        // Create 25 Pending requests for the same Job.
+        const requestDocuments = workers.map(
+            worker => ({
+
+                job: job._id,
+
+                worker: worker._id,
+
+                status: "Pending",
+
+                message: "Pagination test"
+            })
+        );
+
+        await WorkerJobRequest.create(requestDocuments);
+
+        // Request page 0.
+        const firstPage = await apiRequest({
+
+            method: "GET",
+
+            path:
+                `/api/v1/jobs/${job._id}/interests?status=Pending&page=0`,
+
+            actor: admin
+        });
+
+        assert.equal(
+            firstPage.status,
+            200,
+            JSON.stringify(firstPage.body)
+        );
+
+        assert.equal(
+            firstPage.body.data.length,
+            20,
+            "First page must contain 20 requests"
+        );
+
+        // Request page 1.
+        const secondPage = await apiRequest({
+
+            method: "GET",
+
+            path:
+                `/api/v1/jobs/${job._id}/interests?status=Pending&page=1`,
+
+            actor: admin
+        });
+
+        assert.equal(
+            secondPage.status,
+            200,
+            JSON.stringify(secondPage.body)
+        );
+
+        assert.equal(
+            secondPage.body.data.length,
+            5,
+            "Second page must contain the remaining 5 requests"
+        );
+
+        // Extract IDs from both pages.
+        const firstPageIds = firstPage.body.data.map(
+            request => String(request._id)
+        );
+
+        const secondPageIds = secondPage.body.data.map(
+            request => String(request._id)
+        );
+
+        // No duplicate records across pages.
+        const combinedIds = [
+            ...firstPageIds,
+            ...secondPageIds
+        ];
+
+        assert.equal(
+            new Set(combinedIds).size,
+            25,
+            "Pagination must not return duplicate requests"
+        );
+
+        // Compare with the actual expected database ordering.
+        const expectedRequests = await WorkerJobRequest.find({
+
+            job: job._id,
+
+            status: "Pending"
+
+        })
+            .sort({
+                createdAt: 1,
+                _id: 1
+            })
+            .select("_id")
+            .lean();
+
+        const expectedIds = expectedRequests.map(
+            request => String(request._id)
+        );
+
+        assert.deepEqual(
+            combinedIds,
+            expectedIds,
+            "Both pages must preserve the expected database ordering"
+        );
+    }
+);
+
+
+// ============================================================================
+// TEST 21 — PAGINATION DEFAULTS
+// ============================================================================
+
+test(
+    "negative administrator interest page safely defaults to page zero",
+    async () => {
+
+        const admin = await createTestUser("admin");
+
+        const job = await createTestJob();
+
+        const workers = [];
+
+        for (let i = 0; i < 3; i++) {
+
+            workers.push(
+                await createTestUser("worker")
+            );
+        }
+
+        await WorkerJobRequest.create(
+            workers.map(worker => ({
+
+                job: job._id,
+
+                worker: worker._id,
+
+                status: "Pending"
+            }))
+        );
+
+        const defaultPage = await apiRequest({
+
+            method: "GET",
+
+            path: `/api/v1/jobs/${job._id}/interests?page=0`,
+
+            actor: admin
+        });
+
+        const negativePage = await apiRequest({
+
+            method: "GET",
+
+            path: `/api/v1/jobs/${job._id}/interests?page=-5`,
+
+            actor: admin
+        });
+
+        assert.equal(defaultPage.status, 200);
+
+        assert.equal(negativePage.status, 200);
+
+        assert.deepEqual(
+            negativePage.body.data.map(item => String(item._id)),
+            defaultPage.body.data.map(item => String(item._id))
+        );
+    }
+);
+
+
+// ============================================================================
+// TEST 22 — OPERATOR AUTHORIZATION: INTEREST REVIEW
+// ============================================================================
+
+test(
+    "operator can view interested workers",
+    async () => {
+
+        const operator = await createTestUser("operator");
+
+        const worker = await createTestUser("worker");
+
+        const job = await createTestJob();
+
+        await expressInterest(job, worker);
+
+        const result = await apiRequest({
+
+            method: "GET",
+
+            path: `/api/v1/jobs/${job._id}/interests`,
+
+            actor: operator
+        });
+
+        assert.equal(
+            result.status,
+            200,
+            JSON.stringify(result.body)
+        );
+
+        assert.equal(result.body.data.length, 1);
+
+        assert.equal(
+            String(result.body.data[0].worker._id),
+            String(worker._id)
+        );
+
+        assert.equal(
+            result.body.data[0].status,
+            "Pending"
+        );
+    }
+);
+
+// ============================================================================
+// TEST 23 — OPERATOR AUTHORIZATION: JOB ASSIGNMENT
+// ============================================================================
+
+test(
+    "operator can assign an online worker to a Job",
+    async () => {
+
+        const operator = await createTestUser("operator");
+
+        const worker = await createTestUser("worker");
+
+        await makeWorkerOnline(worker);
+
+        const job = await createTestJob();
+
+        await expressInterest(job, worker);
+
+        const result = await assignWorker(
+            job,
+            operator,
+            worker
+        );
+
+        assert.equal(
+            result.status,
+            200,
+            JSON.stringify(result.body)
+        );
+
+        const savedJob = await getSavedJob(job);
+
+        assert.equal(savedJob.status, "Assigned");
+
+        assert.equal(
+            String(savedJob.worker.workerid),
+            String(worker._id)
+        );
+
+        assert.equal(
+            await countJobEvents(job, "JOB_ASSIGNED"),
+            1
+        );
+    }
+);
