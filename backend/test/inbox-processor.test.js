@@ -47,6 +47,7 @@ function createFakeDependencies({
     const calls = {
         claims: [],
         inboxUpdates: [],
+        outboxUpdates: [],
         completionSession: null,
         handlerSession: null,
         handlerCalls: 0,
@@ -127,15 +128,48 @@ function createFakeDependencies({
     };
 
     const OutBoxModel = {
-        findById(id) {
+
+    findById(id) {
+        return {
+            lean: async () =>
+                String(id) === outboxId
+                    ? event
+                    : null,
+
+            session() {
+                return this;
+            },
+        };
+    },
+
+    async updateOne(filter, update, options) {
+
+        calls.outboxUpdates.push({
+            filter,
+            update,
+            options,
+        });
+
+        if (
+            String(filter._id) !== outboxId ||
+            event.status === "COMPLETED"
+        ) {
             return {
-                lean: async () =>
-                    String(id) === outboxId
-                        ? event
-                        : null,
+                matchedCount: 0,
             };
-        },
-    };
+        }
+
+        Object.assign(
+            event,
+            update.$set
+        );
+
+        return {
+            matchedCount: 1,
+            modifiedCount: 1,
+        };
+    },
+};
 
     const handlers = customHandlers ?? {
         JOB_CREATED: async ({ event, session }) => {
@@ -190,6 +224,7 @@ function createFakeDependencies({
     return {
         processor,
         receipt,
+        event,
         calls,
     };
 }
@@ -231,6 +266,25 @@ test(
             fake.receipt.processedAt.getTime(),
             fixedTime.getTime()
         );
+        assert.equal(
+    fake.event.status,
+    "COMPLETED"
+);
+
+assert.equal(
+    fake.event.processedAt.getTime(),
+    fixedTime.getTime()
+);
+
+assert.equal(
+    fake.calls.outboxUpdates.length,
+    1
+);
+
+assert.equal(
+    fake.calls.outboxUpdates[0].options.session.id,
+    "transaction-session"
+);
     }
 );
 

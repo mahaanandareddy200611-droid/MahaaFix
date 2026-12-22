@@ -15,6 +15,11 @@ let createdUsers = [];
 
 let counter = 0;
 
+const mobileNumberSeed =
+    9000000000 +
+    (Date.now() % 100000) * 1000 +
+    (process.pid % 1000);
+
 async function createTestUser(role) {
 
     counter++;
@@ -26,7 +31,7 @@ async function createTestUser(role) {
         age: 22,
         email: `test-${role}-${suffix}@example.com`,
         password: "test-password-hash",
-        mobileNumber: String(9100000000 + counter),
+        mobileNumber: String(mobileNumberSeed + counter),
         role
     });
 
@@ -112,31 +117,52 @@ before(async () => {
 
 after(async () => {
 
-    const jobs = await Job.find({
-        "customer.userid": customer._id
-    }).select("_id").lean();
+    try {
 
-    const jobIds = jobs.map(job => String(job._id));
+        if (mongoose.connection.readyState === 1) {
 
-    await Promise.all([
+            if (customer?._id) {
 
-        OutBox.deleteMany({
-            aggregateType: "Job",
-            aggregateId: { $in: jobIds }
-        }),
+                const jobs = await Job.find({
+                    "customer.userid": customer._id
+                })
+                    .select("_id")
+                    .lean();
 
-        Job.deleteMany({
-            "customer.userid": customer._id
-        }),
+                const jobIds = jobs.map(job => String(job._id));
 
-        User.deleteMany({
-            _id: {
-                $in: createdUsers.map(user => user._id)
+                await Promise.all([
+
+                    OutBox.deleteMany({
+                        aggregateType: "Job",
+                        aggregateId: { $in: jobIds }
+                    }),
+
+                    Job.deleteMany({
+                        "customer.userid": customer._id
+                    })
+
+                ]);
             }
-        })
-    ]);
 
-    await mongoose.disconnect();
+            if (createdUsers.length > 0) {
+
+                await User.deleteMany({
+                    _id: {
+                        $in: createdUsers.map(user => user._id)
+                    }
+                });
+
+            }
+        }
+
+    } finally {
+
+        if (mongoose.connection.readyState !== 0) {
+            await mongoose.disconnect();
+        }
+
+    }
 });
 
 test("different customer cannot update another customer's Job", async () => {

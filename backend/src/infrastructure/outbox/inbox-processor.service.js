@@ -85,13 +85,14 @@ function createInboxProcessor({
     }
 
     if (
-        !OutBoxModel ||
-        typeof OutBoxModel.findById !== "function"
-    ) {
-        throw new TypeError(
-            "OutBoxModel.findById is required"
-        );
-    }
+    !OutBoxModel ||
+    typeof OutBoxModel.findById !== "function" ||
+    typeof OutBoxModel.updateOne !== "function"
+) {
+    throw new TypeError(
+        "OutBoxModel must provide findById and updateOne"
+    );
+}
 
     if (typeof transactionRunner !== "function") {
         throw new TypeError(
@@ -201,7 +202,7 @@ function createInboxProcessor({
                 },
             },
             {
-                new: true,
+                returnDocument: "after",
 
                 sort: {
                     availableAt: 1,
@@ -373,6 +374,44 @@ function createInboxProcessor({
                         session,
                     }
                 );
+                // Mark the authoritative OutBox event as COMPLETED.
+// This is part of the same transaction as the handler
+// and Inbox completion.
+
+const outboxCompletion = await OutBoxModel.updateOne(
+    {
+        _id: event._id,
+        status: { $ne: "COMPLETED" },
+    },
+    {
+        $set: {
+            status: "COMPLETED",
+            processedAt: now(),
+            inboxReceivedAt: now(),
+            lockedAt: null,
+            lockedBy: null,
+            lastError: null,
+        },
+    },
+    {
+        session,
+    }
+);
+
+if (!outboxCompletion.matchedCount) {
+
+    // Another valid completion may already exist.
+    const currentEvent = await OutBoxModel
+        .findById(event._id)
+        .session(session)
+        .lean();
+
+    if (!currentEvent || currentEvent.status !== "COMPLETED") {
+        throw new Error(
+            "Unable to mark OutBox event as completed"
+        );
+    }
+}
 
                 if (!result.matchedCount) {
                     throw new InboxClaimLostError();

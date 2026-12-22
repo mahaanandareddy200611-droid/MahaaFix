@@ -1,20 +1,80 @@
-const IORedis = require("ioredis")
+const IORedis = require("ioredis");
 
-const REDIS_URL  = process.env.REDIS_URL
 
-function createRedisConnection({ worker = false } = {}) {
+function getRedisConnectionOptions({ worker = false } = {}) {
 
-    const connection = new IORedis(REDIS_URL, {
+    const redisUrl =
+        process.env.REDIS_URL || "redis://127.0.0.1:6379";
 
-        // Background workers must keep retrying until Redis
-        // becomes available again.
+    let parsedUrl;
+
+    try {
+        parsedUrl = new URL(redisUrl);
+    } catch {
+        throw new Error("REDIS_URL must be a valid URL");
+    }
+
+    if (!["redis:", "rediss:"].includes(parsedUrl.protocol)) {
+        throw new Error(
+            "REDIS_URL must use redis:// or rediss://"
+        );
+    }
+
+    const options = {
+        host: parsedUrl.hostname,
+        port: Number(parsedUrl.port || 6379),
+
+        // Producers fail relatively quickly.
+        // Workers keep waiting for Redis to reconnect.
         maxRetriesPerRequest: worker ? null : 1,
 
-        // Gradually increase the delay between reconnection attempts.
         retryStrategy(times) {
             return Math.min(times * 500, 5000);
         }
-    });
+    };
+
+
+    if (parsedUrl.username) {
+        options.username = decodeURIComponent(
+            parsedUrl.username
+        );
+    }
+
+    if (parsedUrl.password) {
+        options.password = decodeURIComponent(
+            parsedUrl.password
+        );
+    }
+
+
+    const databasePath = parsedUrl.pathname.slice(1);
+
+    if (databasePath) {
+        const database = Number(databasePath);
+
+        if (!Number.isInteger(database) || database < 0) {
+            throw new Error(
+                "Invalid Redis database number"
+            );
+        }
+
+        options.db = database;
+    }
+
+
+    if (parsedUrl.protocol === "rediss:") {
+        options.tls = {};
+    }
+
+    return options;
+}
+
+
+function createRedisConnection({ worker = false } = {}) {
+
+    const connection = new IORedis(
+        getRedisConnectionOptions({ worker })
+    );
 
     connection.on("error", (error) => {
         console.error(
@@ -27,58 +87,7 @@ function createRedisConnection({ worker = false } = {}) {
 }
 
 
-
-
-
-
-function getRedisConnectionOptions({ worker = false } = {}) {
-    const redisUrl = new URL(
-        process.env.REDIS_URL || "redis://127.0.0.1:6379"
-    );
-
-    if (!["redis:", "rediss:"].includes(redisUrl.protocol)) {
-        throw new Error("REDIS_URL must use redis:// or rediss://");
-    }
-
-    const options = {
-        host: redisUrl.hostname,
-        port: Number(redisUrl.port || 6379),
-
-        // Producers should fail reasonably quickly if Redis is down.
-        // Workers should keep waiting for Redis to reconnect.
-        maxRetriesPerRequest: worker ? null : 1
-    };
-
-    if (redisUrl.username) {
-        options.username = decodeURIComponent(redisUrl.username);
-    }
-
-    if (redisUrl.password) {
-        options.password = decodeURIComponent(redisUrl.password);
-    }
-
-    if (
-        redisUrl.pathname &&
-        redisUrl.pathname !== "/"
-    ) {
-        const database = Number(redisUrl.pathname.slice(1));
-
-        if (!Number.isInteger(database) || database < 0) {
-            throw new Error("Invalid Redis database number in REDIS_URL");
-        }
-
-        options.db = database;
-    }
-
-    if (redisUrl.protocol === "rediss:") {
-        options.tls = {};
-    }
-
-    return options;
-}
-
-
 module.exports = {
-    createRedisConnection,
-    getRedisConnectionOptions
+    getRedisConnectionOptions,
+    createRedisConnection
 };

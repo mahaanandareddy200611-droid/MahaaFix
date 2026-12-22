@@ -23,7 +23,7 @@ function createOutboxConsumer({
     OutBoxModel = OutBox,
     InboxModel = OutboxInbox,
     now = () => new Date(),
-}) {
+} = {}) {
     async function receiveOutboxEvent(data) {
         const outboxId = data?.outboxId;
 

@@ -10,25 +10,27 @@ const {
 
 
 const eventQueue = new Queue(EVENT_QUEUE_NAME, {
+
     connection: getRedisConnectionOptions(),
 
     defaultJobOptions: {
-        // Retry failed background jobs.
+
+        // Retry failed jobs up to five attempts.
         attempts: 5,
 
-        // Increase the delay between retries.
+        // Exponential retry delay.
         backoff: {
             type: "exponential",
             delay: 1000
         },
 
-        // Keep completed jobs temporarily for diagnostics.
+        // Retain completed jobs temporarily.
         removeOnComplete: {
             age: 3600,
             count: 1000
         },
 
-        // Retain failed jobs longer for investigation.
+        // Retain failed jobs for investigation.
         removeOnFail: {
             age: 24 * 3600,
             count: 5000

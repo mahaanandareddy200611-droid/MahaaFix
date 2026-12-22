@@ -182,7 +182,7 @@ function createOutboxRelay({
                 },
             },
             {
-                new: true,
+                returnDocument: "after",
                 sort: {
                     availableAt: 1,
                     createdAt: 1,
@@ -478,7 +478,7 @@ function createOutboxRelay({
                     },
                 },
                 {
-                    new: true,
+                    returnDocument: "after",
                 }
             );
 

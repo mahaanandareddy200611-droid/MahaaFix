@@ -37,7 +37,11 @@ exports.allWorkRecords=async(query)=>{
             filter.city=query.city
         }
         
-        const workRecords = await WorkRecord.find(filter).populate("worker","name").select("title worker.name type category city").skip((page - 1) * limit).limit(limit)
+        const workRecords = await WorkRecord.find(filter)
+        .select("title worker type category city")
+        .populate("worker","name")
+        .skip((page - 1) * limit)
+        .limit(limit)
         return workRecords
 }
 

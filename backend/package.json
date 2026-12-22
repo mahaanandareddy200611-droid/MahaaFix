@@ -7,7 +7,9 @@
     "test": "node --test \"test/**/*.test.js\"",
     "redis:check": "node src/scripts/redis-smoke-test.js",
     "queue:worker": "node src/workers/mahaafix-events.worker.js",
-    "queue:smoke": "node src/scripts/queue-smoke-test.js"
+    "queue:smoke": "node src/scripts/queue-smoke-test.js",
+    "outbox:relay": "node src/workers/outbox-relay.worker.js",
+    "inbox:processor": "node src/workers/inbox-processor.worker.js"
   },
   "overrides": {
     "nodemon": {
